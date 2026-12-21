@@ -4,7 +4,7 @@
 //   - server address (API)
 //   - colors, font sizes, NTP servers, etc.
 // Anyone wiring up the hardware must edit WIFI_SSID, WIFI_PASSWORD,
-// WS_HOST / WS_PORT (or set them on the Wi-Fi setup page) and HARDWARE_ID.
+// WS_HOST / WS_PORT (or set them on the Wi-Fi setup page) and DEVICE_KEY.
 // ============================================================================
 
 #ifndef CONFIG_H
@@ -46,17 +46,29 @@
 
 // Dashboard server — factory defaults only. The captive setup page can
 // override host and port (saved in NVS); see WifiMgr::serverHost().
-// REST lives at http://<host>:<port>/api/v1, the WebSocket at WS_PATH.
-#define WS_HOST       "changeme"
+// REST lives at https://<host>:<port>/api/v1, the WebSocket at WS_PATH.
+#define WS_HOST       "https://changeme"
 #define WS_PORT       5000
 #define WS_PATH       "/api/v1/ws"
 
-// Identifier this device sends in POST /timelogs (auto-registers a row in `device`).
-#define HARDWARE_ID   "changeme"
+// HTTPS: the server's private CA certificate. Copy the block from the
+// dashboard (Settings → HTTPS) over this line. With it set, every connection
+// is HTTPS/WSS and the device only talks to a server holding a certificate
+// from that CA, for the host name / IP used above or on the setup page.
+// Left empty, the device uses plain HTTP (only for a server without HTTPS).
+#define SERVER_CA_PEM ""
+#define SERVER_TLS    (sizeof(SERVER_CA_PEM) > 1)
+
+// Device key — copy it from the dashboard (Settings → Device key). A new
+// device signs up with it and then waits until you accept it on the Devices
+// page; after that it uses its own token (kept in NVS across updates), so
+// changing the key later only affects devices that still have to sign up.
+// The hardware ID is no longer set here: it is "lixie-" + the chip's MAC.
+#define DEVICE_KEY    "changeme"
 
 // Shown on the dashboard's Devices page. Bump it for every build you push
 // over the air so you can see which devices already run the new image.
-#define FW_VERSION    "2.0.0"
+#define FW_VERSION    "3.0.0"
 
 // Sessions that could not reach the server are kept in NVS and retried
 // once a minute while idle. NVS strings max out at ~4 KB, which fits

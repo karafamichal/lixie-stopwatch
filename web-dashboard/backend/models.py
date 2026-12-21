@@ -133,6 +133,14 @@ class Device(db.Model):
     hardware_id = db.Column(db.String(100), unique=True, nullable=False)
     label = db.Column(db.String(200))
     last_seen = db.Column(db.DateTime)
+    mac = db.Column(db.String(17))
+    ip = db.Column(db.String(45))
+    fw = db.Column(db.String(32))
+    # pending  = signed up with the device key, waiting to be accepted
+    # approved = accepted; the device collects its token on the next enroll
+    # active   = the device has used its token, so the key alone can't re-enroll it
+    status = db.Column(db.String(16), default='pending', nullable=False)
+    token_hash = db.Column(db.String(64))   # sha256 hex of the device's own token
 
     timelogs = db.relationship('TimeLog', backref='device', lazy='select')
 
@@ -142,6 +150,10 @@ class Device(db.Model):
             'hardware_id': self.hardware_id,
             'label': self.label,
             'last_seen': self.last_seen.isoformat() if self.last_seen else None,
+            'mac': self.mac,
+            'ip': self.ip,
+            'fw': self.fw,
+            'status': self.status,
         }
 
 

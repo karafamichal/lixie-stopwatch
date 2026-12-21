@@ -39,6 +39,30 @@ void saveQueue(JsonDocument& doc) {
     sQueued = doc.as<JsonArray>().size();
 }
 
+// Device token, persisted in NVS namespace "auth" (survives OTA updates).
+String sToken;
+bool   sTokenLoaded = false;
+Api::AuthState sAuth = Api::AUTH_UNKNOWN;
+
+void saveToken(const String& t) {
+    Preferences p;
+    p.begin("auth", false);
+    if (t.length()) p.putString("token", t); else p.remove("token");
+    p.end();
+    sToken = t;
+    sTokenLoaded = true;
+}
+
+// https URLs are checked against the pinned CA (SERVER_CA_PEM).
+bool beginUrl(HTTPClient& http, const String& url) {
+    return SERVER_TLS ? http.begin(url, SERVER_CA_PEM) : http.begin(url);
+}
+
+void addAuthHeaders(HTTPClient& http) {
+    http.addHeader("X-Device-Id", Api::hardwareId());
+    http.addHeader("X-Device-Token", Api::token());
+}
+
 // Common GET helper. Caller provides a JsonDocument; we fill it from the
 // response body. Returns HTTP status code or a negative transport code on
 // failure:
@@ -53,10 +77,11 @@ int httpGetJson(const String& url, JsonDocument& doc) {
     }
     HTTPClient http;
     http.setTimeout(5000);
-    if (!http.begin(url)) {
+    if (!beginUrl(http, url)) {
         Serial.printf("[api] GET %s begin() failed\n", url.c_str());
         return -2;
     }
+    addAuthHeaders(http);
     int code = http.GET();
     if (code == 200) {
         DeserializationError err = deserializeJson(doc, http.getStream());
@@ -79,6 +104,80 @@ int httpGetJson(const String& url, JsonDocument& doc) {
 }  // namespace
 
 namespace Api {
+
+const String& hardwareId() {
+    static String id;
+    if (!id.length()) {
+        char buf[20];
+        uint64_t m = ESP.getEfuseMac();   // byte 0 of the MAC is the low byte
+        snprintf(buf, sizeof(buf), "lixie-%02x%02x%02x%02x%02x%02x",
+                 (uint8_t)m, (uint8_t)(m >> 8), (uint8_t)(m >> 16),
+                 (uint8_t)(m >> 24), (uint8_t)(m >> 32), (uint8_t)(m >> 40));
+        id = buf;
+    }
+    return id;
+}
+
+const String& macAddress() {
+    static String mac;
+    if (!mac.length()) {
+        const String& id = hardwareId();   // "lixie-" + 12 hex digits
+        for (int i = 0; i < 6; i++) {
+            if (i) mac += ':';
+            mac += id.substring(6 + 2 * i, 8 + 2 * i);
+        }
+        mac.toUpperCase();
+    }
+    return mac;
+}
+
+AuthState authState() { return hasToken() ? AUTH_OK : sAuth; }
+
+const String& token() {
+    if (!sTokenLoaded) {
+        Preferences p;
+        p.begin("auth", true);
+        sToken = p.getString("token", "");
+        p.end();
+        sTokenLoaded = true;
+    }
+    return sToken;
+}
+
+bool hasToken() { return token().length() > 0; }
+
+void clearToken() {
+    Serial.println("[auth] token rejected by server, signing up again");
+    saveToken("");
+    sAuth = AUTH_UNKNOWN;
+}
+
+void enroll() {
+    if (hasToken() || WiFi.status() != WL_CONNECTED) return;
+    HTTPClient http;
+    http.setTimeout(5000);
+    if (!beginUrl(http, WifiMgr::apiBase() + "/devices/enroll")) return;
+    http.addHeader("X-Device-Id",  hardwareId());
+    http.addHeader("X-Device-Key", DEVICE_KEY);
+    http.addHeader("X-Device-Mac", macAddress());
+    http.addHeader("X-Device-Fw",  FW_VERSION);
+    int code = http.POST("");
+    if (code == 200) {
+        JsonDocument doc;
+        if (!deserializeJson(doc, http.getString()) && doc["token"].is<const char*>()) {
+            saveToken(doc["token"].as<String>());
+            Serial.println("[auth] accepted, token stored");
+        }
+    } else if (code == 202) {
+        sAuth = AUTH_PENDING;
+    } else if (code == 403 || code == 409) {
+        // 403 = wrong DEVICE_KEY, 409 = already enrolled but we lost the
+        // token (revoke the device in the dashboard to pair it again).
+        sAuth = AUTH_REJECTED;
+    }
+    http.end();
+    Serial.printf("[auth] enroll %s -> %d\n", hardwareId().c_str(), code);
+}
 
 int fetchClients(Entity* out, int max) {
     JsonDocument doc;
@@ -144,11 +243,11 @@ int postTimelog(int clientId, int projectId, int appId,
 
     HTTPClient http;
     http.setTimeout(5000);
-    if (!http.begin(WifiMgr::apiBase() + "/timelogs")) return -2;
+    if (!beginUrl(http, WifiMgr::apiBase() + "/timelogs")) return -2;
     http.addHeader("Content-Type", "application/json");
+    addAuthHeaders(http);
 
     JsonDocument req;
-    req["hardware_id"]      = HARDWARE_ID;
     req["client_id"]        = clientId;
     req["project_id"]       = projectId;
     if (appId >= 0) req["app_id"] = appId;
@@ -211,32 +310,6 @@ void flushQueue() {
     }
     if (changed) saveQueue(doc);
     Serial.printf("[queue] flush done, %d pending\n", sQueued);
-}
-
-bool sendHeartbeat() {
-    if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[heartbeat] no WiFi");
-        return false;
-    }
-
-    HTTPClient http;
-    http.setTimeout(3000);
-    String url = WifiMgr::apiBase() + "/devices/heartbeat";
-    if (!http.begin(url)) {
-        Serial.println("[heartbeat] begin() failed");
-        return false;
-    }
-    http.addHeader("Content-Type", "application/json");
-
-    String body = String("{\"hardware_id\":\"") + HARDWARE_ID + "\"}";
-    int code = http.POST(body);
-    if (code < 200 || code >= 300) {
-        String resp = http.getString();
-        Serial.printf("[heartbeat] HTTP %d body=%s\n",
-                      code, resp.substring(0, 120).c_str());
-    }
-    http.end();
-    return code >= 200 && code < 300;
 }
 
 }  // namespace Api

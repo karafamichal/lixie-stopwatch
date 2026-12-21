@@ -30,6 +30,8 @@ export const timelogs = {
 export const devices = {
   list:        ()           => http.get('/devices').then(r => r.data),
   update:      (id, data)   => http.put(`/devices/${id}`, data).then(r => r.data),
+  // Accept a pending device, or revoke an accepted one (back to pending).
+  setApproved: (id, approved) => http.put(`/devices/${id}`, { approved }).then(r => r.data),
   remove:      (id)         => http.delete(`/devices/${id}`),
   getSettings: (id)         => http.get(`/devices/${id}/settings`).then(r => r.data),
   setSettings: (id, data)   => http.put(`/devices/${id}/settings`, data).then(r => r.data),
@@ -72,6 +74,18 @@ export const auth = {
   login:       (password)      => http.post('/auth/login', { password }).then(r => r.data),
   logout:      ()              => http.post('/auth/logout').then(r => r.data),
   setPassword: (current, next) => http.put('/auth/password', { current, new: next }).then(r => r.data),
+};
+
+// Key new devices sign up with (DEVICE_KEY in the firmware's config.h).
+// set() with no key generates a new one.
+export const deviceKey = {
+  get: ()    => http.get('/device-key').then(r => r.data.key),
+  set: (key) => http.put('/device-key', key ? { key } : {}).then(r => r.data.key),
+};
+
+// The server's private HTTPS CA (null when it runs without HTTPS).
+export const tls = {
+  get: () => http.get('/tls').then(r => r.data),
 };
 
 export const serverSettings = {

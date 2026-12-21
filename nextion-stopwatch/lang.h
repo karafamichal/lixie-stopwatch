@@ -113,6 +113,8 @@ enum StrId : uint8_t {
     S_BREAK_OVER,
     S_UPDATING,
     S_UPDATE_FAILED,
+    S_AUTH_PENDING,         // prefix, MAC appended
+    S_AUTH_REJECTED,
 
     S__COUNT
 };

@@ -444,7 +444,12 @@ static void drawIdle() {
     localtime_r(&now, &tm_local);
     char dateBuf[16];
     strftime(dateBuf, sizeof(dateBuf), "%d.%m.%Y", &tm_local);
-    drawFooterHint(String(dateBuf));
+    // Until the dashboard accepts this device, the footer says so instead.
+    switch (Api::authState()) {
+        case Api::AUTH_PENDING:  drawFooterHint(TR(S_AUTH_PENDING) + Api::macAddress()); break;
+        case Api::AUTH_REJECTED: drawFooterHint(TR(S_AUTH_REJECTED)); break;
+        default:                 drawFooterHint(String(dateBuf)); break;
+    }
 }
 
 // Walk sApps[] and collect the set of unique categories into sCategories[]

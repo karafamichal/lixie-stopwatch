@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
 import Overview from './pages/Overview';
@@ -7,7 +7,8 @@ import Projects from './pages/Projects';
 import Apps from './pages/Apps';
 import TimeLogs from './pages/TimeLogs';
 import Devices from './pages/Devices';
-import Reports from './pages/Reports';
+// Loaded on demand: the charts library is most of the bundle and only this page uses it.
+const Reports = lazy(() => import('./pages/Reports'));
 import Settings from './pages/Settings';
 import Login from './pages/Login';
 import Statement from './pages/Statement';

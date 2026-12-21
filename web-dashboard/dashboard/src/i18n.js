@@ -193,15 +193,10 @@ const DE = {
   'Duration must be greater than zero': 'Dauer muss größer als null sein',
 
   // devices
-  'Devices register automatically on first time log submission':
-    'Geräte registrieren sich automatisch beim ersten gesendeten Zeiteintrag',
   'Hardware ID': 'Hardware-ID',
   'Label': 'Bezeichnung',
   'Last Seen': 'Zuletzt gesehen',
   'Last seen: {t}': 'Zuletzt gesehen: {t}',
-  'No devices yet. Devices appear here after the ESP32 sends its first time log.':
-    'Noch keine Geräte. Geräte erscheinen hier, sobald der ESP32 seinen ersten Zeiteintrag sendet.',
-  'No devices yet.': 'Noch keine Geräte.',
   'no label': 'keine Bezeichnung',
   'Online': 'Online',
   'Online (seen < 5 min ago)': 'Online (vor < 5 Min. gesehen)',
@@ -448,6 +443,45 @@ const DE_MORE = {
   'File': 'Datei',
   'Size': 'Größe',
   'Uploaded': 'Hochgeladen',
+
+  // device sign-up
+  'Device key': 'Geräteschlüssel',
+  'New devices sign up with this key and wait until you accept them on the Devices page. If it leaks, generate a new one.':
+    'Neue Geräte melden sich mit diesem Schlüssel an und warten, bis du sie auf der Seite Geräte annimmst. Falls er bekannt wird, erzeuge einen neuen.',
+  'Line for config.h': 'Zeile für config.h',
+  'Copy': 'Kopieren',
+  'Copied.': 'Kopiert.',
+  'Copy failed — select the text and copy it by hand.': 'Kopieren fehlgeschlagen – markiere den Text und kopiere ihn von Hand.',
+  'Generate new key': 'Neuen Schlüssel erzeugen',
+  'Generate': 'Erzeugen',
+  'New key saved. Put it in config.h before flashing the next device.':
+    'Neuer Schlüssel gespeichert. Trage ihn in config.h ein, bevor du das nächste Gerät flashst.',
+  'Devices that are already accepted keep working. Devices that still have to sign up need firmware built with the new key.':
+    'Bereits angenommene Geräte funktionieren weiter. Geräte, die sich noch anmelden müssen, brauchen eine Firmware mit dem neuen Schlüssel.',
+  'New devices sign up with the device key (Settings) and can use the server once you accept them here.':
+    'Neue Geräte melden sich mit dem Geräteschlüssel (Einstellungen) an und können den Server nutzen, sobald du sie hier annimmst.',
+  'Waiting for approval': 'Warten auf Freigabe',
+  'Only accept devices you recognise. The MAC address is also shown on the device screen.':
+    'Nimm nur Geräte an, die du kennst. Die MAC-Adresse steht auch auf dem Gerätedisplay.',
+  'Accept': 'Annehmen',
+  'Reject': 'Ablehnen',
+  'Revoke access': 'Zugriff entziehen',
+  'Revoke': 'Entziehen',
+  'Revoke "{name}"? It disconnects at once and waits for approval again. Its time logs are kept.':
+    '„{name}“ den Zugriff entziehen? Die Verbindung wird sofort getrennt und das Gerät wartet erneut auf Freigabe. Seine Zeiteinträge bleiben erhalten.',
+  'MAC / IP': 'MAC / IP',
+  'No accepted devices yet. Flash a device with the device key from Settings, then accept it here.':
+    'Noch keine angenommenen Geräte. Flashe ein Gerät mit dem Geräteschlüssel aus den Einstellungen und nimm es dann hier an.',
+  'No accepted devices yet.': 'Noch keine angenommenen Geräte.',
+
+  // https
+  'Devices only talk to a server whose certificate comes from this CA. Import it in your browser to remove the certificate warning.':
+    'Geräte sprechen nur mit einem Server, dessen Zertifikat von dieser CA stammt. Importiere sie in deinen Browser, damit die Zertifikatswarnung verschwindet.',
+  'This server runs without HTTPS. Install it with install.sh to get a certificate.':
+    'Dieser Server läuft ohne HTTPS. Installiere ihn mit install.sh, um ein Zertifikat zu erhalten.',
+  'CA fingerprint (SHA-256)': 'CA-Fingerabdruck (SHA-256)',
+  'Block for config.h': 'Block für config.h',
+  'Download CA for browsers': 'CA für Browser herunterladen',
 };
 
 const TABLES = { de: { ...DE, ...DE_MORE } };

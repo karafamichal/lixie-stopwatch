@@ -37,8 +37,11 @@ int postTimelog(int clientId, int projectId, int appId,
                 const String& start_ts, uint32_t duration_seconds);
 
 // True when a postTimelog() result is worth retrying later (no network,
-// timeout, server error). 4xx means the server rejected the data itself.
-inline bool isRetryable(int httpCode) { return httpCode <= 0 || httpCode >= 500; }
+// timeout, server error, device not accepted yet). Other 4xx mean the
+// server rejected the data itself.
+inline bool isRetryable(int httpCode) {
+    return httpCode <= 0 || httpCode == 401 || httpCode >= 500;
+}
 
 // Offline queue, persisted in NVS. queueTimelog() returns false when the
 // queue is full (OFFLINE_QUEUE_MAX). flushQueue() re-sends queued sessions
@@ -48,9 +51,21 @@ bool queueTimelog(int clientId, int projectId, int appId,
 int  queuedCount();
 void flushQueue();
 
-// POST /devices/heartbeat — keeps the dashboard's "Online" status truthful
-// in the gaps between time-log submissions.
-bool sendHeartbeat();
+// "lixie-" + the chip's factory MAC (lower-case hex): unique per board and
+// unchanged by reflashing or OTA. macAddress() is "AA:BB:CC:DD:EE:FF".
+const String& hardwareId();
+const String& macAddress();
+
+// Device authentication. A device signs up with DEVICE_KEY; once it is
+// accepted in the dashboard, enroll() receives the device's own token and
+// keeps it in NVS. Every request then carries X-Device-Id + X-Device-Token.
+enum AuthState { AUTH_UNKNOWN, AUTH_OK, AUTH_PENDING, AUTH_REJECTED };
+AuthState authState();
+bool      hasToken();
+const String& token();
+void      clearToken();          // the server no longer knows our token
+// POST /devices/enroll. Blocking (up to 5 s); call only while idle.
+void      enroll();
 
 }  // namespace Api
 

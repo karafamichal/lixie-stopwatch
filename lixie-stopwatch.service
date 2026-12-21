@@ -8,10 +8,15 @@ Type=simple
 User=lixie
 Group=lixie
 WorkingDirectory=/opt/lixie-stopwatch/backend
+# HTTPS only; install.sh issues the certificate. The session cookie is then
+# marked Secure so it never travels over plain HTTP.
+Environment=LIXIE_SECURE_COOKIE=1
 ExecStart=/opt/lixie-stopwatch/venv/bin/gunicorn \
     --worker-class gevent \
     --workers 1 \
     --bind 0.0.0.0:5000 \
+    --certfile /opt/lixie-stopwatch/backend/instance/tls/server.crt \
+    --keyfile /opt/lixie-stopwatch/backend/instance/tls/server.key \
     --timeout 60 \
     --access-logfile /var/log/lixie-stopwatch/access.log \
     --error-logfile /var/log/lixie-stopwatch/error.log \

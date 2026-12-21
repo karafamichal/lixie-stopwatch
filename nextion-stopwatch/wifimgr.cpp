@@ -222,7 +222,9 @@ bool isApMode() { return sApMode; }
 
 String   serverHost() { return sHost; }
 uint16_t serverPort() { return sPort; }
-String   apiBase()    { return "http://" + sHost + ":" + String(sPort) + "/api/v1"; }
+String   apiBase()    {
+    return String(SERVER_TLS ? "https://" : "http://") + sHost + ":" + String(sPort) + "/api/v1";
+}
 
 void forget() {
     prefs.begin("wifi", false);

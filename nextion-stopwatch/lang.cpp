@@ -96,6 +96,8 @@ static const char* const TABLE[S__COUNT][LANG_COUNT] = {
     /* S_BREAK_OVER         */ {"Break over - tap CONTINUE",       "Pause vorbei - WEITER tippen"},
     /* S_UPDATING           */ {"Updating firmware...",            "Firmware wird aktualisiert..."},
     /* S_UPDATE_FAILED      */ {"Update failed",                   "Update-Fehler"},
+    /* S_AUTH_PENDING       */ {"Accept in dashboard: ",           "Im Dashboard annehmen: "},
+    /* S_AUTH_REJECTED      */ {"Not authorized - check DEVICE_KEY",  "Nicht autorisiert - DEVICE_KEY pruefen"},
 };
 
 static const char* const NAMES[LANG_COUNT] = {"English", "Deutsch"};

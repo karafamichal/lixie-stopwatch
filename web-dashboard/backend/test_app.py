@@ -30,8 +30,38 @@ def main():
     # Budget + tracked time.
     p = c.post('/api/v1/projects', json={'name': 'Site', 'client_id': cl['id'], 'budget_hours': 10}).json
     assert p['budget_hours'] == 10
-    c.post('/api/v1/timelogs', json={'client_id': cl['id'], 'project_id': p['id'],
-                                     'duration_seconds': 5400, 'hardware_id': 'esp_t'})
+    assert c.post('/api/v1/timelogs', json={'client_id': 'x', 'project_id': p['id']}).status_code == 400
+    assert c.post('/api/v1/timelogs', json={'client_id': cl['id'], 'project_id': p['id'],
+                                            'start_timestamp': 'yesterday'}).status_code == 400
+
+    assert c.get('/api/v1/tls').json is None   # no certificate issued here
+
+    # Device sign-up: wrong key, pending, accept, token, lock, revoke.
+    key = c.get('/api/v1/device-key').json['key']
+    hdr = {'X-Device-Id': 'lixie-aabbccddeeff', 'X-Device-Mac': 'AA:BB:CC:DD:EE:FF', 'X-Device-Fw': '3.0.0'}
+    assert c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': 'nope'}).status_code == 403
+    r = c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': key})
+    assert r.status_code == 202 and r.json['status'] == 'pending'
+    dev = c.get('/api/v1/devices').json[0]
+    assert dev['status'] == 'pending' and dev['mac'] == 'AA:BB:CC:DD:EE:FF' and dev['fw'] == '3.0.0'
+    assert c.get('/api/v1/clients', headers=hdr).status_code == 401
+    assert c.put(f"/api/v1/devices/{dev['id']}", json={'approved': True, 'label': 'Desk'}).json['status'] == 'approved'
+    token = c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': key}).json['token']
+    dh = {**hdr, 'X-Device-Token': token}
+    assert c.get('/api/v1/clients', headers=dh).status_code == 200
+    assert c.get('/api/v1/stats', headers=dh).status_code == 401   # no dashboard rights
+    assert c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': key}).status_code == 409
+    r = c.post('/api/v1/timelogs', headers=dh, json={'client_id': cl['id'], 'project_id': p['id'],
+                                                    'duration_seconds': 5400, 'hardware_id': 'spoof'})
+    assert r.status_code == 201 and r.json['hardware_id'] == 'lixie-aabbccddeeff', r.json
+    assert c.get('/api/v1/devices').json[0]['status'] == 'active'
+    # A new key keeps accepted devices working but refuses the old one.
+    new_key = c.put('/api/v1/device-key', json={}).json['key']
+    assert new_key != key and c.get('/api/v1/clients', headers=dh).status_code == 200
+    assert c.post('/api/v1/devices/enroll', headers={'X-Device-Id': 'x', 'X-Device-Key': key}).status_code == 403
+    assert c.put('/api/v1/device-key', json={'key': 'short'}).status_code == 400
+    assert c.put('/api/v1/device-key', json={'key': key}).json['key'] == key
+
     row = c.get('/api/v1/projects/all').json[0]
     assert row['tracked_seconds'] == 5400, row
     bill = c.get(f"/api/v1/projects/{p['id']}/billing").json
@@ -85,20 +115,26 @@ def main():
     assert info['size'] == 1024
     assert c.get('/api/v1/firmware/wrong.bin').status_code == 404
 
-    # Password on: dashboard endpoints lock, device endpoints stay open.
+    # Password on: dashboard endpoints lock, accepted devices keep working.
     assert c.put('/api/v1/auth/password', json={'new': '123'}).status_code == 400
     assert c.put('/api/v1/auth/password', json={'new': 'secret1'}).json['enabled'] is True
     c.post('/api/v1/auth/logout')
     assert c.get('/api/v1/stats').status_code == 401
     assert c.get('/api/v1/backup').status_code == 401
-    assert c.get('/api/v1/clients').status_code == 200            # ESP32 picker
-    assert c.post('/api/v1/devices/heartbeat', json={'hardware_id': 'esp_t'}).status_code == 204
+    assert c.get('/api/v1/device-key').status_code == 401
+    assert c.get('/api/v1/clients').status_code == 401
+    assert c.get('/api/v1/clients', headers=dh).status_code == 200   # ESP32 picker
     assert c.post('/api/v1/auth/login', json={'password': 'wrong'}).status_code == 401
     assert c.post('/api/v1/auth/login', json={'password': 'secret1'}).json['authenticated']
     assert c.get('/api/v1/stats').status_code == 200
     # Changing the password needs the current one; empty new removes it.
     assert c.put('/api/v1/auth/password', json={'current': 'x', 'new': ''}).status_code == 400
     assert c.put('/api/v1/auth/password', json={'current': 'secret1', 'new': ''}).json['enabled'] is False
+
+    # Revoking wipes the token: the device is back to pending and locked out.
+    assert c.put(f"/api/v1/devices/{dev['id']}", json={'approved': False}).json['status'] == 'pending'
+    assert c.get('/api/v1/clients', headers=dh).status_code == 401
+    assert c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': key}).status_code == 202
 
     print('all backend checks passed')
 

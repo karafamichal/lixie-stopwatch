@@ -85,18 +85,34 @@ void setup() {
     Serial.printf("[feed] weather=%s news=%d\n",
                   Weather::get().valid ? "ok" : "miss", News::count());
 
-    WsClient::begin();
+    Serial.printf("[auth] hardware id %s\n", Api::hardwareId().c_str());
+    Api::enroll();       // no-op once the device holds its token
+    WsClient::begin();   // no-op until then; backgroundJobs() retries
     Serial.println("[ws] client started");
 
     Serial.println("[boot] entering idle");
     UI::goTo(UI::SCR_IDLE);
 }
 
-// Night dimming, offline-queue retries and pending firmware updates.
+// Night dimming, device sign-up, offline-queue retries and pending firmware
+// updates.
 static void backgroundJobs() {
-    static uint32_t lastNight = 0;
-    static uint32_t lastQueue = 0;
+    static uint32_t lastNight  = 0;
+    static uint32_t lastQueue  = 0;
+    static uint32_t lastEnroll = 0;
     uint32_t now = millis();
+
+    // Until the dashboard accepts this device, ask again every 10 s while
+    // idle (blocking HTTP). The idle footer shows the pending / rejected state.
+    UI::Screen scr = UI::current();
+    if (!Api::hasToken() && now - lastEnroll >= 10000UL &&
+        (scr == UI::SCR_IDLE || scr == UI::SCR_SLEEP)) {
+        lastEnroll = now;
+        Api::AuthState before = Api::authState();
+        Api::enroll();
+        WsClient::begin();
+        if (Api::authState() != before) UI::redraw();
+    }
 
     // Skip on the settings screen so its live brightness preview sticks.
     if (now - lastNight >= 1000 && UI::current() != UI::SCR_SETTINGS) {

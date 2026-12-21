@@ -1,5 +1,6 @@
 import os
 import io
+import base64
 import re
 import json
 import time
@@ -8,7 +9,7 @@ import hashlib
 import sqlite3
 import threading
 from datetime import datetime, timedelta
-from flask import Flask, jsonify, request, send_from_directory, send_file, abort, session
+from flask import Flask, jsonify, request, send_from_directory, send_file, abort, session, g
 from flask_cors import CORS
 from flask_sock import Sock
 from sqlalchemy import text, inspect as sa_inspect
@@ -129,6 +130,14 @@ def _migrate(app):
             if 'notes' not in cols('time_log'):
                 pending.append('ALTER TABLE time_log ADD COLUMN notes TEXT')
 
+        if 'device' in existing_tables:
+            have = cols('device')
+            for col, ddl in (('mac', 'VARCHAR(17)'), ('ip', 'VARCHAR(45)'), ('fw', 'VARCHAR(32)'),
+                             ('status', "VARCHAR(16) NOT NULL DEFAULT 'pending'"),
+                             ('token_hash', 'VARCHAR(64)')):
+                if col not in have:
+                    pending.append(f'ALTER TABLE device ADD COLUMN {col} {ddl}')
+
         if pending:
             with db.engine.connect() as conn:
                 for stmt in pending:
@@ -181,18 +190,66 @@ def _secret_key(instance_dir):
         return f.read().strip()
 
 
-# Endpoints the ESP32 calls without a session. Everything else under /api/
-# needs a dashboard login once a password has been set.
+# Endpoints anyone may call. Everything else under /api/ needs a dashboard
+# login once a password has been set, or a device token (see below).
 _PUBLIC_ENDPOINTS = {
-    ('GET',  '/api/v1/clients'),
-    ('GET',  '/api/v1/projects'),
-    ('GET',  '/api/v1/apps'),
-    ('POST', '/api/v1/timelogs'),
-    ('POST', '/api/v1/devices/heartbeat'),
+    ('POST', '/api/v1/devices/enroll'),   # checks the device key itself
     ('GET',  '/api/v1/auth'),
     ('POST', '/api/v1/auth/login'),
     ('POST', '/api/v1/auth/logout'),
 }
+
+# The only endpoints an accepted device may call, with X-Device-Id +
+# X-Device-Token headers. A device never gets dashboard rights.
+_DEVICE_ENDPOINTS = {
+    ('GET',  '/api/v1/clients'),
+    ('GET',  '/api/v1/projects'),
+    ('GET',  '/api/v1/apps'),
+    ('POST', '/api/v1/timelogs'),
+}
+
+_DEVICE_KEY_RE = re.compile(r'[A-Za-z0-9_-]{16,64}')
+
+
+def _sha256(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def _device_key():
+    """Shared key compiled into the firmware (DEVICE_KEY). Generated once."""
+    key = _get_setting('device_key')
+    if not key:
+        key = secrets.token_hex(16)
+        _set_setting('device_key', key)
+    return key
+
+
+def _note_device(dev):
+    """Record what the device says about itself; caller commits."""
+    h = request.headers
+    if h.get('X-Device-Mac'):
+        dev.mac = h['X-Device-Mac'].strip()[:17]
+    if h.get('X-Device-Fw'):
+        dev.fw = h['X-Device-Fw'].strip()[:32]
+    dev.ip = (request.remote_addr or '')[:45] or None
+    dev.last_seen = datetime.utcnow()
+
+
+def _device_from_token():
+    """The accepted device named by X-Device-Id whose X-Device-Token matches,
+    or None."""
+    hw = (request.headers.get('X-Device-Id') or '').strip()
+    token = request.headers.get('X-Device-Token') or ''
+    if not hw or not token:
+        return None
+    dev = Device.query.filter_by(hardware_id=hw).first()
+    if not dev or not dev.token_hash or dev.status == 'pending' \
+            or not secrets.compare_digest(dev.token_hash, _sha256(token)):
+        return None
+    dev.status = 'active'   # first use proves the device stored its token
+    _note_device(dev)
+    db.session.commit()
+    return dev
 
 # Largest image the OTA endpoint accepts — the default ESP32 OTA partition
 # ("app0"/"app1") is 1.9 MB, the biggest common scheme is 3 MB.
@@ -221,6 +278,7 @@ def create_app():
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
     app.config['SECRET_KEY'] = _secret_key(instance_dir)
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+    app.config['SESSION_COOKIE_SECURE'] = os.environ.get('LIXIE_SECURE_COOKIE') == '1'
     app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=30)
     # Backups and firmware images are the largest uploads (logos are stored
     # as data URLs inside the DB, so a backup can be a few MB).
@@ -251,9 +309,14 @@ def create_app():
             return
         if (request.method, path) in _PUBLIC_ENDPOINTS:
             return
-        # The WS handler checks dashboard subscribers itself (devices connect
-        # without a session); firmware downloads are guarded by a random token.
+        # The WS handler authenticates devices and dashboards itself;
+        # firmware downloads are guarded by a random token.
         if path == '/api/v1/ws' or path.startswith('/api/v1/firmware/'):
+            return
+        if request.headers.get('X-Device-Id'):
+            g.device = _device_from_token()
+            if g.device is None or (request.method, path) not in _DEVICE_ENDPOINTS:
+                abort(401)
             return
         if not _logged_in():
             abort(401)
@@ -310,6 +373,70 @@ def create_app():
                     abort(400, description='currency must be a 3-letter ISO code, e.g. EUR')
                 _set_setting('currency', cur)
         return jsonify({'currency': _get_setting('currency', 'EUR')})
+
+    # ── HTTPS ────────────────────────────────────────────────────────────────
+
+    @app.route('/api/v1/tls', methods=['GET'])
+    def tls_info():
+        """The private CA install.sh created (instance/tls/ca.crt). Devices pin
+        it (SERVER_CA_PEM in config.h); browsers can import it. null when the
+        server runs without HTTPS."""
+        path = os.path.join(instance_dir, 'tls', 'ca.crt')
+        if not os.path.exists(path):
+            return jsonify(None)
+        with open(path) as f:
+            pem = f.read().strip()
+        der = base64.b64decode(''.join(
+            l for l in pem.splitlines() if l and not l.startswith('-----')))
+        fp = hashlib.sha256(der).hexdigest().upper()
+        return jsonify({
+            'ca_pem': pem,
+            'fingerprint': ':'.join(fp[i:i + 2] for i in range(0, len(fp), 2)),
+        })
+
+    # ── Device sign-up ───────────────────────────────────────────────────────
+
+    @app.route('/api/v1/device-key', methods=['GET', 'PUT'])
+    def device_key():
+        """The key new devices sign up with (DEVICE_KEY in config.h). PUT
+        with {"key": "..."} sets your own, with no key generates a new one.
+        Accepted devices keep their own tokens, so changing it only affects
+        devices that still have to sign up."""
+        if request.method == 'PUT':
+            key = str((request.get_json(silent=True) or {}).get('key') or '').strip()
+            if key and not _DEVICE_KEY_RE.fullmatch(key):
+                abort(400, description='key must be 16-64 characters: letters, digits, - or _')
+            _set_setting('device_key', key or secrets.token_hex(16))
+        return jsonify({'key': _device_key()})
+
+    @app.route('/api/v1/devices/enroll', methods=['POST'])
+    def device_enroll():
+        """A device signs up with the shared key. Unknown devices are added as
+        pending; once accepted in the dashboard the next call hands out the
+        device's own token (shown once, only its hash is stored)."""
+        hw = (request.headers.get('X-Device-Id') or '').strip()[:100]
+        key = request.headers.get('X-Device-Key') or ''
+        if not hw:
+            abort(400, description='X-Device-Id required')
+        if not secrets.compare_digest(key, _device_key()):
+            abort(403, description='wrong device key')
+        dev = Device.query.filter_by(hardware_id=hw).first()
+        if dev and dev.status == 'active':
+            # Already holds a working token: a leaked key must not get a second
+            # one. Revoke the device in the dashboard to pair it again.
+            abort(409, description='device already enrolled')
+        if not dev:
+            dev = Device(hardware_id=hw, status='pending')
+            db.session.add(dev)
+        _note_device(dev)
+        token = None
+        if dev.status == 'approved':
+            token = secrets.token_urlsafe(32)
+            dev.token_hash = _sha256(token)
+        db.session.commit()
+        if token:
+            return jsonify({'status': 'approved', 'token': token})
+        return jsonify({'status': 'pending'}), 202
 
     # ── Backup / restore ─────────────────────────────────────────────────────
 
@@ -699,43 +826,48 @@ def create_app():
         logs = q.order_by(TimeLog.start_timestamp.desc()).all()
         return jsonify([l.to_dict() for l in logs])
 
+    def _int(data, key, default=None):
+        """data[key] as int; missing/empty gives default, junk gives 400."""
+        v = data.get(key)
+        if v is None or v == '':
+            return default
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            abort(400, description=f'{key} must be an integer')
+
+    def _timestamp(value):
+        try:
+            return datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        except ValueError:
+            abort(400, description='start_timestamp must be an ISO 8601 date-time')
+
     @app.route('/api/v1/timelogs', methods=['POST'])
     def create_timelog():
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
 
-        device = None
-        hw_id = data.get('hardware_id')
-        if hw_id:
-            device = Device.query.filter_by(hardware_id=hw_id).first()
-            if not device:
-                device = Device(hardware_id=hw_id)
-                db.session.add(device)
-            device.last_seen = datetime.utcnow()
-
-        client = db.session.get(Client, int(data.get('client_id', 0)))
+        client = db.session.get(Client, _int(data, 'client_id', 0))
         if not client:
             abort(400, description=f"client {data.get('client_id')} not found")
-        project = db.session.get(Project, int(data.get('project_id', 0)))
+        project = db.session.get(Project, _int(data, 'project_id', 0))
         if not project:
             abort(400, description=f"project {data.get('project_id')} not found")
 
-        app_entry = None
-        if data.get('app_id'):
-            app_entry = db.session.get(App, int(data['app_id']))
+        app_id = _int(data, 'app_id')
+        app_entry = db.session.get(App, app_id) if app_id else None
 
         raw_ts = data.get('start_timestamp')
-        start_ts = (
-            datetime.fromisoformat(raw_ts.replace('Z', '+00:00'))
-            if raw_ts else datetime.utcnow()
-        )
+        start_ts = _timestamp(raw_ts) if raw_ts else datetime.utcnow()
 
         log = TimeLog(
-            device=device,
+            # Only an authenticated device (see require_login) is recorded;
+            # a hardware_id in the body is ignored.
+            device=g.get('device'),
             client_id=client.id,
             project_id=project.id,
             app=app_entry,
             start_timestamp=start_ts,
-            duration_seconds=int(data.get('duration_seconds', 0)),
+            duration_seconds=_int(data, 'duration_seconds', 0),
             notes=(data.get('notes') or '').strip() or None,
             status=data.get('status', 'completed'),
         )
@@ -748,17 +880,17 @@ def create_app():
         log = db.get_or_404(TimeLog, lid)
         data = request.get_json() or {}
         if 'client_id' in data:
-            log.client_id = int(data['client_id'])
+            log.client_id = _int(data, 'client_id')
         if 'project_id' in data:
-            log.project_id = int(data['project_id'])
+            log.project_id = _int(data, 'project_id')
         if 'app_id' in data:
-            log.app_id = int(data['app_id']) if data['app_id'] else None
+            log.app_id = _int(data, 'app_id') or None
         if 'duration_seconds' in data:
-            log.duration_seconds = int(data['duration_seconds'])
+            log.duration_seconds = _int(data, 'duration_seconds', 0)
         if 'status' in data:
             log.status = data['status']
         if 'start_timestamp' in data:
-            log.start_timestamp = datetime.fromisoformat(data['start_timestamp'])
+            log.start_timestamp = _timestamp(data['start_timestamp'])
         if 'notes' in data:
             log.notes = (data['notes'] or '').strip() or None
         db.session.commit()
@@ -778,31 +910,37 @@ def create_app():
         devices = Device.query.order_by(Device.last_seen.desc()).all()
         return jsonify([d.to_dict() for d in devices])
 
-    @app.route('/api/v1/devices/heartbeat', methods=['POST'])
-    def device_heartbeat():
-        """Touch device.last_seen so the dashboard's 'Online' check stays
-        accurate between time-log submissions. Called by the ESP32 on a
-        60-second cadence; first call auto-registers the device.
-        """
-        data = request.get_json(silent=True) or {}
-        hw_id = (data.get('hardware_id') or '').strip()
-        if not hw_id:
-            abort(400, description="hardware_id required")
-        device = Device.query.filter_by(hardware_id=hw_id).first()
-        if not device:
-            device = Device(hardware_id=hw_id)
-            db.session.add(device)
-        device.last_seen = datetime.utcnow()
-        db.session.commit()
-        return '', 204
+    def _kick_device(hw_id):
+        """Drop a device's live connection (it reconnects and re-authenticates)."""
+        with _live_lock:
+            ws = _device_sockets.pop(hw_id, None)
+            _live_states.pop(hw_id, None)
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
 
     @app.route('/api/v1/devices/<int:did>', methods=['PUT'])
     def update_device(did):
+        """label: display name. approved: true accepts a pending device,
+        false revokes it (token wiped, back to pending)."""
         device = db.get_or_404(Device, did)
         data = request.get_json() or {}
         if 'label' in data:
-            device.label = data['label']
+            device.label = (str(data['label'] or '').strip()[:200]) or None
+        revoked = False
+        if 'approved' in data:
+            if data['approved']:
+                if device.status == 'pending':
+                    device.status = 'approved'
+            else:
+                revoked = device.status != 'pending'
+                device.status = 'pending'
+                device.token_hash = None
         db.session.commit()
+        if revoked:
+            _kick_device(device.hardware_id)
         return jsonify(device.to_dict())
 
     # Fields the firmware actually consumes when we push settings over the
@@ -1012,6 +1150,7 @@ def create_app():
         device = db.get_or_404(Device, did)
         db.session.delete(device)
         db.session.commit()
+        _kick_device(device.hardware_id)   # its token died with the row
         return '', 204
 
     # ── Stats ─────────────────────────────────────────────────────────────────
@@ -1159,9 +1298,22 @@ def create_app():
 
         Server pushes to dashboards:
             { "type": "device_state", ...same shape as device push... }
+
+        Devices authenticate in the handshake (X-Device-Id + X-Device-Token
+        headers). A bad token gets {"type": "auth", "status": "revoked"} and
+        the socket is closed, which tells the firmware to sign up again.
         """
         role = None
         device_hw = None
+        if request.headers.get('X-Device-Id'):
+            dev = _device_from_token()
+            if dev is None:
+                try:
+                    ws.send(json.dumps({'type': 'auth', 'status': 'revoked'}))
+                except Exception:
+                    pass
+                return
+            device_hw = dev.hardware_id
         try:
             while True:
                 raw = ws.receive(timeout=120)
@@ -1175,12 +1327,12 @@ def create_app():
                 mtype = msg.get('type')
 
                 if mtype == 'state':
-                    hw_id = (msg.get('hardware_id') or '').strip()
-                    if not hw_id:
-                        continue
+                    if not device_hw:
+                        continue   # unauthenticated (e.g. old firmware) — ignore
+                    hw_id = device_hw
+                    msg['hardware_id'] = hw_id
                     first_msg = (role is None)
                     role = 'device'
-                    device_hw = hw_id
 
                     msg['received_at'] = datetime.utcnow().isoformat() + 'Z'
                     msg['type'] = 'device_state'
@@ -1201,9 +1353,8 @@ def create_app():
                     # Keep the existing "Online" indicator working — same
                     # last_seen field the dashboard polls.
                     device = Device.query.filter_by(hardware_id=hw_id).first()
-                    if not device:
-                        device = Device(hardware_id=hw_id)
-                        db.session.add(device)
+                    if not device or device.status == 'pending':
+                        break   # deleted or revoked since the handshake
                     device.last_seen = datetime.utcnow()
                     try:
                         db.session.commit()
@@ -1226,8 +1377,8 @@ def create_app():
                             pass
 
                 elif mtype == 'subscribe':
-                    if not _logged_in():
-                        break
+                    if device_hw or not _logged_in():
+                        break   # devices never see other devices' state
                     role = 'subscriber'
                     with _live_lock:
                         _live_subscribers.add(ws)
@@ -1290,4 +1441,8 @@ def create_app():
 
 if __name__ == '__main__':
     app = create_app()
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    # Same certificate as the service when install.sh has made one.
+    tls = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'instance', 'tls')
+    crt, key = os.path.join(tls, 'server.crt'), os.path.join(tls, 'server.key')
+    app.run(debug=True, host='0.0.0.0', port=5000,
+            ssl_context=(crt, key) if os.path.exists(crt) else None)

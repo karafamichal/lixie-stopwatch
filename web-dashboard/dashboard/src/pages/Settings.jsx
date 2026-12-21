@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Upload } from 'lucide-react';
+import { Download, Upload, Copy, RefreshCw } from 'lucide-react';
 import * as api from '../api';
 import { LANGUAGES, setPref, usePrefs, t, locale } from '../i18n';
 import { nav } from '../components/Layout';
@@ -192,6 +192,99 @@ function FirmwarePanel() {
   );
 }
 
+async function copyText(text, setMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    setMsg({ ok: true, text: t('Copied.') });
+  } catch {
+    setMsg({ ok: false, text: t('Copy failed — select the text and copy it by hand.') });
+  }
+}
+
+// PEM as a C string macro for config.h.
+const pemDefine = (pem) => '#define SERVER_CA_PEM \\\n' +
+  pem.split(/\r?\n/).map(l => `    "${l}\\n"`).join(' \\\n');
+
+function TlsPanel() {
+  const [info, setInfo] = useState(undefined);   // undefined = loading, null = no HTTPS
+  const [msg, setMsg] = useState(null);
+
+  useEffect(() => { api.tls.get().then(setInfo).catch(() => setInfo(null)); }, []);
+
+  if (info === undefined) return null;
+  if (!info) {
+    return <p className="text-sm text-slate-500">{t('This server runs without HTTPS. Install it with install.sh to get a certificate.')}</p>;
+  }
+  const block = pemDefine(info.ca_pem);
+  const download = 'data:application/x-x509-ca-cert;charset=utf-8,' + encodeURIComponent(info.ca_pem + '\n');
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <p className="label">{t('CA fingerprint (SHA-256)')}</p>
+        <p className="font-mono text-xs text-slate-300 break-all">{info.fingerprint}</p>
+      </div>
+      <label className="label" htmlFor="tls-ca">{t('Block for config.h')}</label>
+      <textarea id="tls-ca" className="input font-mono text-xs h-40" readOnly value={block}
+        onFocus={e => e.target.select()} />
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-secondary" onClick={() => copyText(block, setMsg)}>
+          <Copy className="w-4 h-4" /> {t('Copy')}
+        </button>
+        <a className="btn-secondary" href={download} download="lixie-stopwatch-ca.crt">
+          <Download className="w-4 h-4" /> {t('Download CA for browsers')}
+        </a>
+      </div>
+      <Flash msg={msg} />
+    </div>
+  );
+}
+
+function DeviceKeyPanel() {
+  const [key, setKey] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [msg, setMsg] = useState(null);
+
+  useEffect(() => { api.deviceKey.get().then(setKey).catch(() => {}); }, []);
+
+  const line = `#define DEVICE_KEY    "${key}"`;
+
+  const regenerate = async () => {
+    setConfirm(false);
+    try {
+      setKey(await api.deviceKey.set());
+      setMsg({ ok: true, text: t('New key saved. Put it in config.h before flashing the next device.') });
+    } catch (e) {
+      setMsg({ ok: false, text: e.response?.data?.error || t('Something went wrong') });
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <label className="label" htmlFor="device-key">{t('Line for config.h')}</label>
+      <input id="device-key" className="input font-mono text-xs" readOnly value={key ? line : ''}
+        onFocus={e => e.target.select()} />
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-secondary" onClick={() => copyText(line, setMsg)} disabled={!key}>
+          <Copy className="w-4 h-4" /> {t('Copy')}
+        </button>
+        <button type="button" className="btn-secondary" onClick={() => setConfirm(true)}>
+          <RefreshCw className="w-4 h-4" /> {t('Generate new key')}
+        </button>
+      </div>
+      <Flash msg={msg} />
+      <ConfirmDialog
+        isOpen={confirm}
+        onClose={() => setConfirm(false)}
+        onConfirm={regenerate}
+        title={t('Generate new key')}
+        confirmLabel={t('Generate')}
+        message={t('Devices that are already accepted keep working. Devices that still have to sign up need firmware built with the new key.')}
+      />
+    </div>
+  );
+}
+
 function CurrencyPicker() {
   const { currency } = usePrefs();
   const [msg, setMsg] = useState(null);
@@ -278,6 +371,20 @@ export default function Settings({ auth, onAuthChange }) {
 
         <Section title={t('Backup')} text={t('One file with all clients, projects, time logs and settings.')}>
           <BackupPanel />
+        </Section>
+
+        <Section
+          title={t('Device key')}
+          text={t('New devices sign up with this key and wait until you accept them on the Devices page. If it leaks, generate a new one.')}
+        >
+          <DeviceKeyPanel />
+        </Section>
+
+        <Section
+          title={t('HTTPS')}
+          text={t('Devices only talk to a server whose certificate comes from this CA. Import it in your browser to remove the certificate warning.')}
+        >
+          <TlsPanel />
         </Section>
 
         <Section title={t('Device firmware')} text={t('Upload a compiled .bin, then install it on a device from the Devices page. Devices update once no session is running.')}>

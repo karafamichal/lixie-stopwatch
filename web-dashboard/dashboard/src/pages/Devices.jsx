@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Pencil, Trash2, Wifi, WifiOff, Palette, MonitorSmartphone, Download } from 'lucide-react';
+import { Pencil, Trash2, Wifi, WifiOff, Palette, MonitorSmartphone, Download, ShieldCheck, ShieldOff } from 'lucide-react';
 import * as api from '../api';
 import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -104,6 +104,7 @@ export default function Devices() {
   const [editTarget,   setEditTarget]   = useState(null);
   const [label,        setLabel]        = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [revokeTarget, setRevokeTarget] = useState(null);
 
   // Matrix settings editor
   const [settingsTarget,    setSettingsTarget]    = useState(null);
@@ -143,6 +144,12 @@ export default function Devices() {
   }, []);
 
   useEffect(load, [load]);
+  // New devices sign up every 10 s until accepted — refresh quietly so they
+  // show up without a reload.
+  useEffect(() => {
+    const id = setInterval(() => api.devices.list().then(setDevices).catch(() => {}), 10000);
+    return () => clearInterval(id);
+  }, []);
   useEffect(() => { api.firmware.info().then(setFwInfo).catch(() => {}); }, []);
 
   // Tick a local clock so the icon flips back to offline even when the WS
@@ -218,6 +225,15 @@ export default function Devices() {
     setEditTarget(null);
     load();
   };
+
+  const setApproved = async (d, approved) => {
+    await api.devices.setApproved(d.id, approved);
+    setRevokeTarget(null);
+    load();
+  };
+
+  const pending  = devices.filter(d => d.status === 'pending');
+  const accepted = devices.filter(d => d.status !== 'pending');
 
   const handleDelete = async () => {
     await api.devices.remove(deleteTarget.id);
@@ -309,7 +325,7 @@ export default function Devices() {
     const live = liveStates[d.hardware_id];
     return (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-        <span className="text-slate-300">{live?.fw || '–'}</span>
+        <span className="text-slate-300">{live?.fw || d.fw || '–'}</span>
         {live?.queued > 0 && (
           <span className="badge-pending" title={t('Sessions saved on the device while the server was unreachable')}>
             {t('{n} waiting to sync', { n: live.queued })}
@@ -320,6 +336,13 @@ export default function Devices() {
       </div>
     );
   };
+
+  const networkCell = (d) => (
+    <div className="font-mono text-xs leading-5">
+      <div className="text-slate-300">{d.mac || '–'}</div>
+      <div className="text-slate-500">{d.ip || '–'}</div>
+    </div>
+  );
 
   const deviceActions = (d) => (
     <div className="flex justify-end gap-1">
@@ -345,6 +368,9 @@ export default function Devices() {
       <button className="icon-btn" title={t('Edit label')} onClick={() => openEdit(d)}>
         <Pencil className="w-4 h-4" />
       </button>
+      <button className="icon-btn-danger" title={t('Revoke access')} onClick={() => setRevokeTarget(d)}>
+        <ShieldOff className="w-4 h-4" />
+      </button>
       <button className="icon-btn-danger" title={t('Delete')} onClick={() => setDeleteTarget(d)}>
         <Trash2 className="w-4 h-4" />
       </button>
@@ -356,12 +382,45 @@ export default function Devices() {
       <div className="page-header">
         <div>
           <h1 className="page-title">{t('Devices')}</h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{t('Devices register automatically on first time log submission')}</p>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{t('New devices sign up with the device key (Settings) and can use the server once you accept them here.')}</p>
         </div>
       </div>
 
       {otaFlash && (
         <p className="card px-4 py-3 mb-4 text-sm text-slate-300" role="status">{otaFlash}</p>
+      )}
+
+      {pending.length > 0 && (
+        <section className="card p-4 mb-4 border border-amber-500/40" aria-label={t('Waiting for approval')}>
+          <h2 className="section-title mb-1">{t('Waiting for approval')}</h2>
+          <p className="text-xs text-slate-500 mb-3">
+            {t('Only accept devices you recognise. The MAC address is also shown on the device screen.')}
+          </p>
+          <ul className="divide-y divide-slate-700/60">
+            {pending.map(d => (
+              <li key={d.id} className="py-3 flex flex-wrap items-center gap-x-6 gap-y-2">
+                <div className="min-w-0">
+                  <p className="font-mono text-sm text-amber-400 truncate">{d.hardware_id}</p>
+                  {d.label && <p className="text-xs text-slate-400 truncate">{d.label}</p>}
+                </div>
+                <dl className="grid grid-cols-[auto_auto] gap-x-3 text-xs">
+                  <dt className="text-slate-500">MAC</dt><dd className="font-mono text-slate-300">{d.mac || '–'}</dd>
+                  <dt className="text-slate-500">IP</dt><dd className="font-mono text-slate-300">{d.ip || '–'}</dd>
+                  <dt className="text-slate-500">{t('Firmware')}</dt><dd className="text-slate-300">{d.fw || '–'}</dd>
+                </dl>
+                <p className="text-xs text-slate-500">
+                  {t('Last seen: {t}', { t: d.last_seen ? new Date(d.last_seen).toLocaleString(locale()) : '–' })}
+                </p>
+                <div className="flex gap-2 ml-auto">
+                  <button className="btn-ghost" onClick={() => setDeleteTarget(d)}>{t('Reject')}</button>
+                  <button className="btn-primary" onClick={() => setApproved(d, true)}>
+                    <ShieldCheck className="w-4 h-4" /> {t('Accept')}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* Desktop: table */}
@@ -372,6 +431,7 @@ export default function Devices() {
               <th className="th">{t('Status')}</th>
               <th className="th">{t('Hardware ID')}</th>
               <th className="th">{t('Label')}</th>
+              <th className="th">{t('MAC / IP')}</th>
               <th className="th">{t('Firmware')}</th>
               <th className="th">{t('Last Seen')}</th>
               <th className="th text-right">{t('Actions')}</th>
@@ -379,14 +439,14 @@ export default function Devices() {
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="td text-center text-slate-500 py-10">{t('Loading…')}</td></tr>
-            ) : devices.length === 0 ? (
+              <tr><td colSpan={7} className="td text-center text-slate-500 py-10">{t('Loading…')}</td></tr>
+            ) : accepted.length === 0 ? (
               <tr>
-                <td colSpan={6} className="td text-center text-slate-500 py-10">
-                  {t('No devices yet. Devices appear here after the ESP32 sends its first time log.')}
+                <td colSpan={7} className="td text-center text-slate-500 py-10">
+                  {t('No accepted devices yet. Flash a device with the device key from Settings, then accept it here.')}
                 </td>
               </tr>
-            ) : devices.map(d => {
+            ) : accepted.map(d => {
               const online = isOnline(d);
               return (
                 <tr key={d.id} className="tr">
@@ -397,6 +457,7 @@ export default function Devices() {
                   </td>
                   <td className="td font-mono text-sm text-amber-400">{d.hardware_id}</td>
                   <td className="td text-sm text-slate-300">{d.label || <span className="text-slate-600 italic">{t('no label')}</span>}</td>
+                  <td className="td">{networkCell(d)}</td>
                   <td className="td">{firmwareCell(d)}</td>
                   <td className="td text-sm text-slate-500">
                     {d.last_seen ? new Date(d.last_seen).toLocaleString(locale()) : '–'}
@@ -413,9 +474,9 @@ export default function Devices() {
       <div className="md:hidden space-y-3">
         {loading ? (
           <p className="text-center text-slate-500 py-10">{t('Loading…')}</p>
-        ) : devices.length === 0 ? (
-          <p className="text-center text-slate-500 py-10">{t('No devices yet.')}</p>
-        ) : devices.map(d => {
+        ) : accepted.length === 0 ? (
+          <p className="text-center text-slate-500 py-10">{t('No accepted devices yet.')}</p>
+        ) : accepted.map(d => {
           const online = isOnline(d);
           return (
             <div key={d.id} className="card p-3 sm:p-4">
@@ -430,6 +491,7 @@ export default function Devices() {
                   </p>
                 </div>
               </div>
+              <div className="mb-2">{networkCell(d)}</div>
               <div className="mb-2">{firmwareCell(d)}</div>
               <p className="text-xs text-slate-500 mb-2">
                 {t('Last seen: {t}', { t: d.last_seen ? new Date(d.last_seen).toLocaleString(locale()) : '–' })}
@@ -461,6 +523,15 @@ export default function Devices() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        isOpen={!!revokeTarget}
+        onClose={() => setRevokeTarget(null)}
+        onConfirm={() => setApproved(revokeTarget, false)}
+        title={t('Revoke access')}
+        confirmLabel={t('Revoke')}
+        message={t('Revoke "{name}"? It disconnects at once and waits for approval again. Its time logs are kept.', { name: revokeTarget?.label || revokeTarget?.hardware_id })}
+      />
 
       <ConfirmDialog
         isOpen={!!deleteTarget}

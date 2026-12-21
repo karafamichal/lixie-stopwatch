@@ -6,12 +6,15 @@
 #include "api.h"
 #include "wifimgr.h"
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WebSocketsClient.h>
 #include <HTTPUpdate.h>
 #include <ArduinoJson.h>
 
 static WebSocketsClient ws;
 static bool     sConnected     = false;
+static bool     sStarted       = false;   // begin() ran with a token
+static bool     sRevoked       = false;   // server rejected our token
 static uint32_t sLastPushMs    = 0;
 static const char* sLastStateName  = "";   // detect changes for immediate push
 static const char* sLastScreenName = "";   // finer-grained change detection
@@ -72,7 +75,11 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t length) {
                 break;
             }
             const char* msgType = doc["type"] | "";
-            if (strcmp(msgType, "settings") == 0) {
+            if (strcmp(msgType, "auth") == 0) {
+                // Sent just before the server closes a socket whose token it
+                // no longer accepts (device revoked or deleted).
+                if (strcmp(doc["status"] | "", "revoked") == 0) sRevoked = true;
+            } else if (strcmp(msgType, "settings") == 0) {
                 if (doc["color"].is<const char*>()) {
                     Settings::setClockColorHex(doc["color"].as<String>());
                 }
@@ -161,7 +168,7 @@ static void pushState() {
 
     JsonDocument doc;
     doc["type"]            = "state";
-    doc["hardware_id"]     = HARDWARE_ID;
+    doc["hardware_id"]     = Api::hardwareId();
     doc["state"]           = s.state;
     doc["screen"]          = s.screen;
     doc["paused"]          = s.paused;
@@ -207,7 +214,17 @@ static void pushState() {
 namespace WsClient {
 
 void begin() {
-    ws.begin(WifiMgr::serverHost(), WifiMgr::serverPort(), WS_PATH);
+    if (sStarted || !Api::hasToken()) return;   // not accepted yet
+    sStarted = true;
+    sRevoked = false;
+    ws.setExtraHeaders((String("X-Device-Id: ") + Api::hardwareId() +
+                        "\r\nX-Device-Token: " + Api::token()).c_str());
+    if (SERVER_TLS) {
+        ws.beginSslWithCA(WifiMgr::serverHost().c_str(), WifiMgr::serverPort(),
+                          WS_PATH, SERVER_CA_PEM);
+    } else {
+        ws.begin(WifiMgr::serverHost(), WifiMgr::serverPort(), WS_PATH);
+    }
     ws.onEvent(onEvent);
     ws.setReconnectInterval(5000);
     // Liveness pings — sent every 15 s, disconnect if no pong in 3 attempts.
@@ -215,7 +232,16 @@ void begin() {
 }
 
 void loop() {
+    if (!sStarted) return;
     ws.loop();
+    if (sRevoked) {
+        // Stop reconnecting with a dead token; the main loop signs up again.
+        ws.disconnect();
+        sStarted = false;
+        sConnected = false;
+        Api::clearToken();
+        return;
+    }
 
     if (WiFi.status() != WL_CONNECTED) return;
 
@@ -253,7 +279,10 @@ void runPendingOta() {
 
     // The server sends an x-MD5 header, which HTTPUpdate checks before it
     // switches partitions — a truncated download never boots.
-    WiFiClient client;
+    WiFiClientSecure tls;
+    WiFiClient plain;
+    if (SERVER_TLS) tls.setCACert(SERVER_CA_PEM);
+    WiFiClient& client = SERVER_TLS ? (WiFiClient&)tls : plain;
     httpUpdate.rebootOnUpdate(true);
     httpUpdate.update(client, url);
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -131,7 +131,9 @@ export default function Layout({ auth, onLogout }) {
       {/* Main */}
       <main className="flex-1 md:overflow-y-auto bg-slate-950 print:overflow-visible">
         <div className="max-w-6xl mx-auto px-3 sm:px-5 md:px-8 py-4 sm:py-6 md:py-8 pb-[max(env(safe-area-inset-bottom),1rem)]">
-          <Outlet />
+          <Suspense fallback={<p className="text-slate-500">{t('Loading…')}</p>}>
+            <Outlet />
+          </Suspense>
         </div>
       </main>
     </div>

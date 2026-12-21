@@ -230,32 +230,44 @@ What the script does:
 3. Copies the source tree to `/opt/lixie-stopwatch/`.
 4. Creates a Python virtualenv at `/opt/lixie-stopwatch/venv/` and runs
    `pip install -r backend/requirements.txt`.
-5. Runs `npm ci && npm run build` in the dashboard, copies the build
+5. Creates a private certificate authority (once) and issues an HTTPS
+   certificate for the server's hostname and IPs (on every run), in
+   `backend/instance/tls/`. Add more names with
+   `sudo LIXIE_TLS_NAMES="lixie.example.com,10.0.0.5" bash install.sh`.
+6. Runs `npm ci && npm run build` in the dashboard, copies the build
    into `backend/static/` so Flask serves the SPA on port 5000.
-6. Installs `lixie-stopwatch.service` to `/etc/systemd/system/`, enables
+7. Installs `lixie-stopwatch.service` to `/etc/systemd/system/`, enables
    it and starts it.
 
-When it finishes, the dashboard is reachable at `http://<server>:5000/`
-and the API at `http://<server>:5000/api/v1/`. The database file lives
+When it finishes, the dashboard is reachable at `https://<server>:5000/`
+and the API at `https://<server>:5000/api/v1/` — HTTPS only. The browser
+warns about the certificate until you import the CA (Settings → HTTPS →
+*Download CA for browsers*) as a trusted root; then it is a normal padlock.
+If the server's IP changes, re-run the installer: it issues a new server
+certificate from the same CA, so devices keep working. The database file lives
 at `/opt/lixie-stopwatch/backend/instance/lixie.db` and is preserved on
 re-runs of the script.
 
-Re-run `sudo bash install.sh` after any code update to rebuild and
-restart — the script is idempotent and the SQLite database in
-`instance/` is excluded from the rsync.
+To update, just re-run `sudo bash install.sh` in your clone: it runs
+`git pull` itself (as the clone's owner), then rebuilds and restarts. The
+script is idempotent and the SQLite database in `instance/` is excluded from
+the rsync. Set `LIXIE_NO_PULL=1` to install the code as it is; with a release
+zip, unpack the new version first.
 
 ### Verifying
 ```bash
 systemctl status lixie-stopwatch.service
 journalctl -u lixie-stopwatch.service -f
-curl -s http://localhost:5000/api/v1/stats | python3 -m json.tool
+curl -s --cacert /opt/lixie-stopwatch/backend/instance/tls/ca.crt \
+     https://localhost:5000/api/v1/auth
 ```
 
-### Reverse proxy / HTTPS
-If you want HTTPS or a friendly hostname, point an Nginx / Caddy / Apache
-vhost at `http://127.0.0.1:5000`. The WebSocket at `/api/v1/ws` upgrades
-correctly through standard reverse-proxy WS configs — no extra path
-gymnastics needed.
+### Reverse proxy
+The server already speaks HTTPS. If you put Nginx / Caddy / Apache in front
+for browsers, proxy to `https://127.0.0.1:5000` (the WebSocket at
+`/api/v1/ws` upgrades through standard WS proxy configs). Let the devices
+keep talking to port 5000 directly: they only accept a certificate from the
+Lixie CA, not the proxy's.
 
 ---
 
@@ -276,7 +288,13 @@ The firmware is a plain Arduino sketch in
    - `FastLED`
    - `ArduinoJson` (v7)
    - `WebSockets` by Markus Sattler
-4. Open `nextion-stopwatch/nextion-stopwatch.ino` and flash.
+4. In the dashboard open **Settings → Device key**, copy the line and
+   replace `#define DEVICE_KEY` in `nextion-stopwatch/config.h` with it.
+   Then copy the block under **Settings → HTTPS** over
+   `#define SERVER_CA_PEM ""`. The server address the device uses
+   (`WS_HOST` or the setup page) must be a name or IP the certificate covers
+   (the installer prints them).
+5. Open `nextion-stopwatch/nextion-stopwatch.ino` and flash.
 
 Later updates can go over Wi-Fi: bump `FW_VERSION` in `config.h`, use
 **Sketch ▸ Export Compiled Binary**, upload the `.ino.bin` under
@@ -284,9 +302,8 @@ Settings → Device firmware in the dashboard, then press the install button
 next to the device on the Devices page. This needs a partition scheme with
 two app slots — the one above has them.
 
-On a brand-new device the firmware tries the placeholder Wi-Fi in
-`config.h` (`changeme` / `changeme`), fails, and brings up the captive
-portal — keep reading.
+On a brand-new device the firmware tries the Wi-Fi in `config.h` (empty by
+default), fails, and brings up the captive portal — keep reading.
 
 ---
 
@@ -305,10 +322,19 @@ portal — keep reading.
    the AP mode banner — or temporarily move it out of range of the saved
    network and it'll fall back to AP mode by itself.
 
-Now go to the dashboard at `http://<your-server>:5000/`:
+Now go to the dashboard at `https://<your-server>:5000/`:
 
-* **Devices** page shows your stopwatch as **Online** within ~5 seconds
-  of the first WebSocket connect.
+* The new stopwatch shows up on the **Devices** page under **Waiting for
+  approval** with its hardware ID, MAC, IP and firmware version (the device's
+  idle screen shows the same MAC). Click **Accept**; within ~10 seconds the
+  device collects its own token and appears as **Online**. Until then it
+  can't load clients or projects.
+  The hardware ID is `lixie-` + the chip's MAC, so it never changes; give it a
+  readable name with the **pencil** icon.
+* If the device key leaks, generate a new one under Settings. Accepted
+  devices keep working; only new devices need firmware with the new key.
+  **Revoke** (shield icon) cuts a single device off and sends it back to
+  *Waiting for approval*.
 * Click the **palette** icon to set per-device matrix settings:
   - **Clock colour** and **LED matrix brightness** (Low / Med / High / Max)
   - **Colon dot colour** — independent from the clock colour, with a
@@ -344,7 +370,8 @@ Out of the box the captive portal + the pre-configured RSS feed mean
 | Time zone | `config.h` → `TZ_STRING` (POSIX TZ syntax) |
 | RSS news feed | `config.h` → `NEWS_RSS_URL` |
 | Weather fallback city when ip-api.com geolocation fails | `config.h` → `WEATHER_FALLBACK_*` |
-| Hardware ID (must be unique per physical unit if you have more than one) | `config.h` → `HARDWARE_ID` |
+| Device key (copy it from the dashboard: Settings → Device key) | `config.h` → `DEVICE_KEY` |
+| Server CA for HTTPS (copy it from the dashboard: Settings → HTTPS) | `config.h` → `SERVER_CA_PEM` |
 | LED-to-digit mapping if a segment is dark after soldering | `nextion-stopwatch/ledmap.cpp` → `ledIndex[][]` |
 | Service paths / install root | `install.sh` and `lixie-stopwatch.service` |
 

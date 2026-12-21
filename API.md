@@ -1,6 +1,7 @@
 # Lixie StopWatch — API Reference
 
-Base URL: `http://<server>:5000/api/v1`
+Base URL: `https://<server>:5000/api/v1` (`http://` when the backend runs
+without the certificate install.sh creates, e.g. in development)
 
 All request bodies are JSON (`Content-Type: application/json`).
 All responses are JSON. Dates are ISO 8601 strings (`2026-05-26T14:30:00`).
@@ -13,14 +14,26 @@ endpoints.
 ### Authentication
 
 The dashboard can be locked with a password (Settings → Dashboard password).
-Until one is set, every endpoint is open. Once it is set, every endpoint
-answers `401 {"error": "login required"}` without a session cookie, **except**
-the ones the ESP32 uses, which stay open so devices need no credentials:
+Until one is set, every dashboard endpoint is open. Once it is set, they
+answer `401 {"error": "login required"}` without a session cookie.
 
-`GET /clients`, `GET /projects`, `GET /apps`, `POST /timelogs`,
-`POST /devices/heartbeat`, `GET /firmware/<token>.bin` and the WebSocket
-(devices may push `state`; a `subscribe` from a browser without a session
-closes the socket).
+**Devices** authenticate separately, in two steps:
+
+1. **Sign-up.** The firmware carries the shared *device key* (`DEVICE_KEY`
+   in `config.h`, shown under Settings → Device key). It calls
+   `POST /devices/enroll` with it; the device appears on the Devices page as
+   *pending* with its MAC, IP and firmware version.
+2. **Own token.** After someone accepts it in the dashboard, the next
+   enroll call returns a token for that device alone. The device keeps it in
+   NVS and sends `X-Device-Id` + `X-Device-Token` on every request and in
+   the WebSocket handshake.
+
+With a token a device may call only `GET /clients`, `GET /projects`,
+`GET /apps` and `POST /timelogs`; anything else, or a wrong token, is `401`.
+Changing the device key does not affect accepted devices. Revoking or
+deleting a device wipes its token.
+
+`GET /firmware/<token>.bin` is guarded by its own random URL token.
 
 | Endpoint | Body | Notes |
 |----------|------|-------|
@@ -28,6 +41,21 @@ closes the socket).
 | `POST /auth/login` | `{ "password": "…" }` | Sets a 30-day session cookie. Wrong password: `401` after a 1 s delay. |
 | `POST /auth/logout` | – | Clears the session. |
 | `PUT /auth/password` | `{ "current": "…", "new": "…" }` | Sets, changes or (with an empty `new`) removes the password. `current` is required once a password exists; `new` needs at least 6 characters. |
+| `GET /tls` | – | `{ "ca_pem": "-----BEGIN CERTIFICATE-----…", "fingerprint": "AB:CD:…" }` — the private CA devices pin; `null` without HTTPS. Dashboard only. |
+| `GET /device-key` | – | `{ "key": "…" }` — generated on first use. Dashboard only. |
+| `PUT /device-key` | `{ "key": "…" }` or `{}` | Sets your own key (16–64 of `A-Z a-z 0-9 - _`) or, with no key, generates a new one. |
+
+#### `POST /devices/enroll`
+
+No body. Headers: `X-Device-Id` (`lixie-` + MAC, lower-case hex),
+`X-Device-Key`, and optionally `X-Device-Mac`, `X-Device-Fw`.
+
+| Response | Meaning |
+|----------|---------|
+| `202 { "status": "pending" }` | Known now; waiting to be accepted. |
+| `200 { "status": "approved", "token": "…" }` | Accepted. The token is shown only here; the server stores its hash. |
+| `403` | Wrong device key. |
+| `409` | This device already uses a token. Revoke it in the dashboard to pair it again. |
 
 ---
 
@@ -49,7 +77,7 @@ project, for which client, using which app, for how long, on which device.**
 | `client`   | `name`, `active`, `color`, `logo`, `created_at` | — |
 | `project`  | `name`, `client_id`, `active`, `color`, `logo`, `completed`, `completed_at` | deleted when client is deleted |
 | `app`      | `name`, `category`, `icon`, `color`, `logo`, `is_builtin`, `hourly_rate`, `active` | — |
-| `device`   | `hardware_id`, `label`, `last_seen` | — |
+| `device`   | `hardware_id`, `label`, `last_seen`, `mac`, `ip`, `fw`, `status` | — |
 | `time_log` | `device_id`, `client_id`, `project_id`, `app_id`, `start_timestamp`, `duration_seconds`, `notes`, `status`, `synced_at` | `client_id`/`project_id` delete cascades; `app_id`/`device_id` are nullable and kept on delete |
 
 ---
@@ -266,7 +294,7 @@ List time logs, newest first. Filters:
   {
     "id": 42,
     "device_id": 1,
-    "hardware_id": "esp32_lixie_001",
+    "hardware_id": "lixie-a0b1c2d3e4f5",
     "device_label": "Studio Device",
     "client_id": 3,
     "client_name": "Acme Corp",
@@ -287,11 +315,12 @@ List time logs, newest first. Filters:
 
 ### `POST /timelogs` — primary ESP32 endpoint
 
-Submit a completed session.
+Submit a completed session. Sent by a device (with its token headers) the
+log is linked to that device; sent from the dashboard it has no device.
+Non-integer IDs or durations and unparseable timestamps return `400`.
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `hardware_id` | string | no | Auto-creates a `device` row on first sight and updates `last_seen` on every submission. |
 | `client_id` | integer | yes | Must exist. |
 | `project_id` | integer | yes | Must exist. |
 | `app_id` | integer | no | If omitted/`null`, the session is logged without an app. |
@@ -310,8 +339,9 @@ Edit / remove a single entry (dashboard).
 
 ## Devices
 
-Devices are auto-registered the first time their `hardware_id` appears in
-either a `POST /timelogs` call, a heartbeat, or a WebSocket connection.
+Devices are added by `POST /devices/enroll` (see Authentication) with
+`status` `pending`. Accepting one makes it `approved`; it becomes `active`
+once it has used its token.
 
 ### `GET /devices`
 
@@ -319,19 +349,16 @@ All known devices, most recently seen first.
 
 ```json
 [
-  { "id": 1, "hardware_id": "esp32_lixie_001", "label": "Studio Device", "last_seen": "2026-05-26T15:30:00" }
+  { "id": 1, "hardware_id": "lixie-a0b1c2d3e4f5", "label": "Studio Device", "last_seen": "2026-05-26T15:30:00",
+    "mac": "A0:B1:C2:D3:E4:F5", "ip": "192.168.1.40", "fw": "2.0.0", "status": "active" }
 ]
 ```
 
-### `POST /devices/heartbeat`
-
-Body: `{ "hardware_id": "esp32_lixie_001" }`. Touches `last_seen` so the
-dashboard's online indicator stays accurate between time-log submissions.
-First call also auto-registers the device. `204`.
-
 ### `PUT /devices/<id>`
 
-Body `{ "label": "Studio Device" }`. Returns the updated device.
+Body `{ "label": "Studio Device" }` to name it, `{ "approved": true }` to
+accept a pending device, `{ "approved": false }` to revoke one (token wiped,
+connection dropped, back to pending). Returns the updated device.
 
 ### `GET /devices/<id>/settings`
 
@@ -339,7 +366,7 @@ Read the currently-cached LED + display settings for one device.
 
 ```json
 {
-  "hardware_id":        "esp32_lixie_001",
+  "hardware_id":        "lixie-a0b1c2d3e4f5",
   "color":              "#FF8000",
   "colon_color":        "#FF8000",
   "colon_linked":       true,
@@ -566,7 +593,7 @@ cold-start renders in the dashboard before its WebSocket connection lands.
 [
   {
     "type": "device_state",
-    "hardware_id": "esp32_lixie_001",
+    "hardware_id": "lixie-a0b1c2d3e4f5",
     "state": "running",
     "screen": "running",
     "paused": false,
@@ -585,6 +612,12 @@ cold-start renders in the dashboard before its WebSocket connection lands.
 
 A single bidirectional channel used by both ESP32 devices and dashboards.
 
+Devices send `X-Device-Id` + `X-Device-Token` in the handshake. With a bad
+token the server sends `{ "type": "auth", "status": "revoked" }` and closes;
+the firmware then drops its token and signs up again. `state` messages on a
+socket without a valid token are ignored, and `hardware_id` is always taken
+from the handshake.
+
 **Device → server (state push)**
 
 The device sends a state message immediately on every state-or-screen
@@ -593,7 +626,7 @@ change, then every 1 s while active and every 5 s while idle.
 ```json
 {
   "type": "state",
-  "hardware_id": "esp32_lixie_001",
+  "hardware_id": "lixie-a0b1c2d3e4f5",
   "state": "running",
   "screen": "running",
   "paused": false,
@@ -662,7 +695,7 @@ subscribed dashboards, re-typed as `device_state`:
 ```json
 {
   "type": "device_state",
-  "hardware_id": "esp32_lixie_001",
+  "hardware_id": "lixie-a0b1c2d3e4f5",
   /* ...identical payload to the device push above... */
   "received_at": "2026-05-26T14:20:34Z"
 }

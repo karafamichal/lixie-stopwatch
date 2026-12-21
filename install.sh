@@ -6,7 +6,8 @@
 #   1. Installs apt packages (python3-venv, nodejs/npm, build-essential)
 #   2. Creates a system user + group "lixie"
 #   3. Copies the repository into /opt/lixie-stopwatch
-#   4. Sets up a Python virtualenv and installs requirements.txt
+#   4. Sets up a Python virtualenv and installs requirements.txt, then
+#      issues the HTTPS certificate (private CA kept in instance/tls)
 #   5. Builds the dashboard (npm ci && npm run build) and copies the
 #      compiled SPA into backend/static so Flask serves it on port 5000
 #   6. Installs and enables the systemd unit lixie-stopwatch.service
@@ -14,9 +15,10 @@
 # Run from the unpacked release directory as root:
 #     sudo bash install.sh
 #
-# Re-run after a `git pull` or after dropping a new release zip in place to
-# rebuild the dashboard and restart the service without touching the
-# database in /opt/lixie-stopwatch/backend/instance.
+# Re-run to update: in a git clone it pulls the latest code itself (set
+# LIXIE_NO_PULL=1 to skip), with a release zip drop the new files in place
+# first. Either way it rebuilds the dashboard and restarts the service
+# without touching the database in /opt/lixie-stopwatch/backend/instance.
 
 set -euo pipefail
 
@@ -38,6 +40,27 @@ echo "    source:      $SRC_DIR"
 echo "    destination: $INSTALL_DIR"
 echo
 
+# ── 0b. self-update ─────────────────────────────────────────────────────────
+# Run from a git clone, a re-run first pulls the latest code, so updating is
+# just `sudo bash install.sh`. Set LIXIE_NO_PULL=1 to install what is here.
+if [[ -z "${LIXIE_NO_PULL:-}" && -d "$SRC_DIR/.git" ]] && command -v git >/dev/null; then
+    owner="$(stat -c %U "$SRC_DIR")"   # pull as the clone's owner, not root
+    echo "==> Pulling the latest code (git, as $owner)"
+    before="$(sha256sum "$SRC_DIR/install.sh")"
+    if runuser -u "$owner" -- git -C "$SRC_DIR" pull --ff-only; then
+        # The installer itself may have changed: continue with the new one.
+        if [[ "$before" != "$(sha256sum "$SRC_DIR/install.sh")" ]]; then
+            LIXIE_NO_PULL=1 exec bash "$SRC_DIR/install.sh" "$@"
+        fi
+    else
+        echo "    git pull failed (offline or local changes?) — installing the code that is here." >&2
+    fi
+    echo
+elif [[ ! -d "$SRC_DIR/.git" ]]; then
+    echo "    (not a git clone — skipping the automatic update)"
+    echo
+fi
+
 # ── 1. apt deps ─────────────────────────────────────────────────────────────
 echo "==> [1/6] Installing apt packages"
 export DEBIAN_FRONTEND=noninteractive
@@ -46,7 +69,7 @@ apt-get install -y \
     python3 python3-venv python3-pip \
     build-essential \
     nodejs npm \
-    rsync
+    rsync openssl
 
 # ── 2. user / group ─────────────────────────────────────────────────────────
 echo "==> [2/6] Ensuring service user '$SERVICE_USER' exists"
@@ -82,6 +105,56 @@ fi
 install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 \
     "$INSTALL_DIR/backend/instance"
 
+# ── 4b. HTTPS certificates ─────────────────────────────────────────────────
+# A private CA is made once and kept: the firmware pins it (SERVER_CA_PEM in
+# config.h, copy it from Settings → HTTPS in the dashboard). The server
+# certificate is re-issued by the CA on every run for the current IPs and
+# hostname, so an IP change needs only a re-run, never a reflash. Extra names
+# (DNS name, another IP): LIXIE_TLS_NAMES="lixie.example.com,10.0.0.5".
+echo "==> Issuing the HTTPS certificate"
+TLS_DIR="$INSTALL_DIR/backend/instance/tls"
+install -d -m 0700 "$TLS_DIR"
+san="DNS:localhost,DNS:$(hostname),DNS:$(hostname).local,IP:127.0.0.1"
+for ip in $(hostname -I); do san="$san,IP:$ip"; done
+IFS=',' read -ra extra <<< "${LIXIE_TLS_NAMES:-}"
+for n in "${extra[@]}"; do
+    n="$(echo "$n" | xargs)"
+    [[ -z "$n" ]] && continue
+    if [[ "$n" =~ ^[0-9.]+$ || "$n" == *:* ]]; then san="$san,IP:$n"; else san="$san,DNS:$n"; fi
+done
+cat > "$TLS_DIR/openssl.cnf" <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = Lixie StopWatch
+[ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+[srv]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = $san
+EOF
+if [[ ! -f "$TLS_DIR/ca.crt" ]]; then
+    openssl req -x509 -new -config "$TLS_DIR/openssl.cnf" -extensions ca \
+        -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+        -subj "/CN=Lixie StopWatch local CA" -days 7300 \
+        -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.crt"
+    echo "    new CA created — flash devices with the CA shown under Settings → HTTPS"
+fi
+openssl req -new -config "$TLS_DIR/openssl.cnf" \
+    -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -subj "/CN=$(hostname)" -keyout "$TLS_DIR/server.key" -out "$TLS_DIR/server.csr"
+openssl x509 -req -in "$TLS_DIR/server.csr" -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" \
+    -set_serial "0x$(openssl rand -hex 16)" -days 3650 \
+    -extfile "$TLS_DIR/openssl.cnf" -extensions srv -out "$TLS_DIR/server.crt"
+rm -f "$TLS_DIR/server.csr"
+chmod 0600 "$TLS_DIR"/*.key
+echo "    valid for: $san"
+
 # ── 5. build dashboard ─────────────────────────────────────────────────────
 echo "==> [5/6] Building the React dashboard"
 pushd "$INSTALL_DIR/dashboard" >/dev/null
@@ -107,5 +180,5 @@ echo "==> Done. Service is running."
 echo "    systemctl status $SERVICE_NAME"
 echo "    journalctl -u $SERVICE_NAME -f"
 echo
-echo "    Dashboard:  http://$(hostname -I | awk '{print $1}'):5000/"
-echo "    API base:   http://$(hostname -I | awk '{print $1}'):5000/api/v1"
+echo "    Dashboard:  https://$(hostname -I | awk '{print $1}'):5000/"
+echo "    API base:   https://$(hostname -I | awk '{print $1}'):5000/api/v1"

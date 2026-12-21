@@ -38,12 +38,14 @@ def main():
 
     # Device sign-up: wrong key, pending, accept, token, lock, revoke.
     key = c.get('/api/v1/device-key').json['key']
-    hdr = {'X-Device-Id': 'lixie-aabbccddeeff', 'X-Device-Mac': 'AA:BB:CC:DD:EE:FF', 'X-Device-Fw': '3.0.0'}
+    hdr = {'X-Device-Id': 'lixie-aabbccddeeff', 'X-Device-Mac': 'AA:BB:CC:DD:EE:FF', 'X-Device-Fw': '3.0.0',
+           'X-Device-Ssid': 'Kancelária'.encode().decode('latin-1')}   # UTF-8 bytes, as the ESP sends them
     assert c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': 'nope'}).status_code == 403
     r = c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': key})
     assert r.status_code == 202 and r.json['status'] == 'pending'
     dev = c.get('/api/v1/devices').json[0]
     assert dev['status'] == 'pending' and dev['mac'] == 'AA:BB:CC:DD:EE:FF' and dev['fw'] == '3.0.0'
+    assert dev['ssid'] == 'Kancelária', dev
     assert c.get('/api/v1/clients', headers=hdr).status_code == 401
     assert c.put(f"/api/v1/devices/{dev['id']}", json={'approved': True, 'label': 'Desk'}).json['status'] == 'approved'
     token = c.post('/api/v1/devices/enroll', headers={**hdr, 'X-Device-Key': key}).json['token']

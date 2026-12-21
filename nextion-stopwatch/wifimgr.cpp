@@ -40,6 +40,7 @@ static bool tryStation(const char* ssid, const char* pass) {
     Serial.println();
     if (WiFi.status() == WL_CONNECTED) {
         Serial.printf("[wifi] OK ip=%s\n", WiFi.localIP().toString().c_str());
+        WiFi.setAutoReconnect(true);   // drops are healed in the background
         return true;
     }
     Serial.println("[wifi] timeout");

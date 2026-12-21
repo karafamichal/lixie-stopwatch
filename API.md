@@ -48,7 +48,10 @@ deleting a device wipes its token.
 #### `POST /devices/enroll`
 
 No body. Headers: `X-Device-Id` (`lixie-` + MAC, lower-case hex),
-`X-Device-Key`, and optionally `X-Device-Mac`, `X-Device-Fw`.
+`X-Device-Key`, and optionally `X-Device-Mac`, `X-Device-Fw`,
+`X-Device-Ssid` (Wi-Fi network name, UTF-8; also sent with every token
+request and the WebSocket handshake, so the dashboard shows where each
+device is connected).
 
 | Response | Meaning |
 |----------|---------|
@@ -350,7 +353,7 @@ All known devices, most recently seen first.
 ```json
 [
   { "id": 1, "hardware_id": "lixie-a0b1c2d3e4f5", "label": "Studio Device", "last_seen": "2026-05-26T15:30:00",
-    "mac": "A0:B1:C2:D3:E4:F5", "ip": "192.168.1.40", "fw": "2.0.0", "status": "active" }
+    "mac": "A0:B1:C2:D3:E4:F5", "ip": "192.168.1.40", "fw": "2.0.0", "ssid": "Office", "status": "active" }
 ]
 ```
 

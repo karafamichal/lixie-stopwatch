@@ -4,10 +4,12 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include <mutex>
 
 static String   sItems[NEWS_MAX];
 static int      sCount = 0;
 static uint32_t sLastUpdateMs = 0;
+static std::mutex sMx;   // refresh() runs on the network task
 
 static String decodeEntities(String s) {
     if (s.startsWith("<![CDATA[")) {
@@ -87,11 +89,12 @@ bool refresh() {
     Serial.printf("[news] fetched %u bytes (cl=%d)\n",
                   (unsigned)body.length(), contentLen);
 
-    sCount = 0;
+    String items[NEWS_MAX];
+    int n = 0;
     int idx = 0;
     bool skipFirst = true;   // first <title> is usually the feed name
 
-    while (sCount < NEWS_MAX) {
+    while (n < NEWS_MAX) {
         int open = body.indexOf("<title", idx);
         if (open < 0) break;
         int gt = body.indexOf('>', open);
@@ -104,23 +107,29 @@ bool refresh() {
         } else if (t.length() > 0) {
             t = utf8ToAscii(t);                    // strip Slovak diacritics
             if (t.length() > 100) t = t.substring(0, 97) + "...";
-            sItems[sCount++] = t;
+            items[n++] = t;
         }
         idx = close + 8;
     }
 
-    Serial.printf("[news] parsed %d headlines\n", sCount);
+    Serial.printf("[news] parsed %d headlines\n", n);
 
+    std::lock_guard<std::mutex> lock(sMx);
+    for (int i = 0; i < n; i++) sItems[i] = items[i];
+    sCount = n;
     sLastUpdateMs = millis();
     if (sLastUpdateMs == 0) sLastUpdateMs = 1;
-    return sCount > 0;
+    return n > 0;
 }
 
-int count() { return sCount; }
+int count() {
+    std::lock_guard<std::mutex> lock(sMx);
+    return sCount;
+}
 
-const String& get(int idx) {
-    static String empty;
-    return (idx >= 0 && idx < sCount) ? sItems[idx] : empty;
+String get(int idx) {
+    std::lock_guard<std::mutex> lock(sMx);
+    return (idx >= 0 && idx < sCount) ? sItems[idx] : String();
 }
 
 uint32_t lastUpdateMs() { return sLastUpdateMs; }

@@ -78,72 +78,28 @@ void setup() {
     UI::showBootMessage(TR(S_WIFI_OK) + WiFi.localIP().toString());
     syncNtp();
 
-    Serial.println("[feed] initial weather + news fetch...");
-    Serial.flush();
-    Weather::refresh();
-    News::refresh();
-    Serial.printf("[feed] weather=%s news=%d\n",
-                  Weather::get().valid ? "ok" : "miss", News::count());
-
     Serial.printf("[auth] hardware id %s\n", Api::hardwareId().c_str());
-    Api::enroll();       // no-op once the device holds its token
-    WsClient::begin();   // no-op until then; backgroundJobs() retries
-    Serial.println("[ws] client started");
+    // Sign-up, WebSocket, offline queue and weather/news all run on the
+    // network task from here on, so a Wi-Fi drop never freezes this loop.
+    WsClient::start();
+    Serial.println("[net] task started");
 
     Serial.println("[boot] entering idle");
     UI::goTo(UI::SCR_IDLE);
 }
 
-// Night dimming, device sign-up, offline-queue retries and pending firmware
-// updates.
+// Night dimming and pending firmware updates. (Network jobs live on the
+// network task, see WsClient::start.)
 static void backgroundJobs() {
     static uint32_t lastNight  = 0;
-    static uint32_t lastQueue  = 0;
-    static uint32_t lastEnroll = 0;
     uint32_t now = millis();
-
-    // Until the dashboard accepts this device, ask again every 10 s while
-    // idle (blocking HTTP). The idle footer shows the pending / rejected state.
-    UI::Screen scr = UI::current();
-    if (!Api::hasToken() && now - lastEnroll >= 10000UL &&
-        (scr == UI::SCR_IDLE || scr == UI::SCR_SLEEP)) {
-        lastEnroll = now;
-        Api::AuthState before = Api::authState();
-        Api::enroll();
-        WsClient::begin();
-        if (Api::authState() != before) UI::redraw();
-    }
 
     // Skip on the settings screen so its live brightness preview sticks.
     if (now - lastNight >= 1000 && UI::current() != UI::SCR_SETTINGS) {
         lastNight = now;
         Settings::applyNightMode(UI::sessionActive());
     }
-    // Retry sessions saved while offline — only while idle, because each
-    // attempt is a blocking HTTP call.
-    if (now - lastQueue >= 60000UL && UI::current() == UI::SCR_IDLE) {
-        lastQueue = now;
-        Api::flushQueue();
-    }
     WsClient::runPendingOta();
-}
-
-static void refreshFeeds() {
-    static uint32_t lastWeather = 0;
-    static uint32_t lastNews    = 0;
-
-    // Only do blocking HTTP work while idle, to keep stopwatch ticks tight.
-    if (UI::current() != UI::SCR_IDLE) return;
-
-    uint32_t now = millis();
-    if (now - lastWeather > WEATHER_REFRESH_MS) {
-        lastWeather = now;
-        Weather::refresh();
-    }
-    if (now - lastNews > NEWS_REFRESH_MS) {
-        lastNews = now;
-        News::refresh();
-    }
 }
 
 void loop() {
@@ -154,7 +110,6 @@ void loop() {
 
     UI::tick();
     LedDisplay::tick();
-    refreshFeeds();
     backgroundJobs();
     // WebSocket replaces the old HTTP heartbeat — every state push refreshes
     // last_seen on the server, so the dashboard's Online indicator stays

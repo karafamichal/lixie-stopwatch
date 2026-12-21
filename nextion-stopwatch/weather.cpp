@@ -6,8 +6,10 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
+#include <mutex>
 
 static WeatherInfo sInfo;
+static std::mutex  sMx;   // refresh() runs on the network task, get() on the loop
 static float       sLat = 0;
 static float       sLon = 0;
 static bool        sHaveGeo = false;
@@ -40,9 +42,12 @@ static bool fetchGeo() {
     sLat = doc["lat"].as<float>();
     sLon = doc["lon"].as<float>();
     const char* city = doc["city"].as<const char*>();
-    sInfo.city = utf8ToAscii(city ? city : "");
-    Serial.printf("[weather] geo: %s lat=%.3f lon=%.3f\n",
-                  sInfo.city.c_str(), sLat, sLon);
+    String name = utf8ToAscii(city ? city : "");
+    {
+        std::lock_guard<std::mutex> lock(sMx);
+        sInfo.city = name;
+    }
+    Serial.printf("[weather] geo: %s lat=%.3f lon=%.3f\n", name.c_str(), sLat, sLon);
     sHaveGeo = true;
     return true;
 }
@@ -50,7 +55,10 @@ static bool fetchGeo() {
 static void useFallbackGeo() {
     sLat = WEATHER_FALLBACK_LAT;
     sLon = WEATHER_FALLBACK_LON;
-    sInfo.city = WEATHER_FALLBACK_CITY;
+    {
+        std::lock_guard<std::mutex> lock(sMx);
+        sInfo.city = WEATHER_FALLBACK_CITY;
+    }
     sHaveGeo = true;
     Serial.printf("[weather] using fallback geo (%s)\n", WEATHER_FALLBACK_CITY);
 }
@@ -101,16 +109,24 @@ bool refresh() {
         return false;
     }
 
-    sInfo.tempC     = doc["current_weather"]["temperature"].as<float>();
-    sInfo.wmoCode   = doc["current_weather"]["weathercode"].as<int>();
-    sInfo.valid     = true;
-    sInfo.lastUpdateMs = millis();
-    if (sInfo.lastUpdateMs == 0) sInfo.lastUpdateMs = 1;
+    WeatherInfo w = get();
+    w.tempC     = doc["current_weather"]["temperature"].as<float>();
+    w.wmoCode   = doc["current_weather"]["weathercode"].as<int>();
+    w.valid     = true;
+    w.lastUpdateMs = millis();
+    if (w.lastUpdateMs == 0) w.lastUpdateMs = 1;
+    {
+        std::lock_guard<std::mutex> lock(sMx);
+        sInfo = w;
+    }
     Serial.printf("[weather] %s %.1fC %s\n",
-                  sInfo.city.c_str(), sInfo.tempC, Lang::weather(sInfo.wmoCode));
+                  w.city.c_str(), w.tempC, Lang::weather(w.wmoCode));
     return true;
 }
 
-const WeatherInfo& get() { return sInfo; }
+WeatherInfo get() {
+    std::lock_guard<std::mutex> lock(sMx);
+    return sInfo;
+}
 
 }  // namespace Weather

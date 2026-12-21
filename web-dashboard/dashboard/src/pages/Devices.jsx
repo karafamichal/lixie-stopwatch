@@ -341,6 +341,7 @@ export default function Devices() {
     <div className="font-mono text-xs leading-5">
       <div className="text-slate-300">{d.mac || '–'}</div>
       <div className="text-slate-500">{d.ip || '–'}</div>
+      {d.ssid && <div className="font-sans text-slate-500" title={t('Wi-Fi')}>{d.ssid}</div>}
     </div>
   );
 
@@ -406,6 +407,7 @@ export default function Devices() {
                 <dl className="grid grid-cols-[auto_auto] gap-x-3 text-xs">
                   <dt className="text-slate-500">MAC</dt><dd className="font-mono text-slate-300">{d.mac || '–'}</dd>
                   <dt className="text-slate-500">IP</dt><dd className="font-mono text-slate-300">{d.ip || '–'}</dd>
+                  <dt className="text-slate-500">{t('Wi-Fi')}</dt><dd className="text-slate-300">{d.ssid || '–'}</dd>
                   <dt className="text-slate-500">{t('Firmware')}</dt><dd className="text-slate-300">{d.fw || '–'}</dd>
                 </dl>
                 <p className="text-xs text-slate-500">
@@ -431,7 +433,7 @@ export default function Devices() {
               <th className="th">{t('Status')}</th>
               <th className="th">{t('Hardware ID')}</th>
               <th className="th">{t('Label')}</th>
-              <th className="th">{t('MAC / IP')}</th>
+              <th className="th">{t('Network')}</th>
               <th className="th">{t('Firmware')}</th>
               <th className="th">{t('Last Seen')}</th>
               <th className="th text-right">{t('Actions')}</th>

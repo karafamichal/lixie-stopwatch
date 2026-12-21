@@ -18,7 +18,7 @@ namespace Weather {
 // the cached WeatherInfo. Returns true on success.
 bool refresh();
 
-const WeatherInfo& get();
+WeatherInfo get();   // a copy: refresh() runs on the network task
 
 }  // namespace Weather
 

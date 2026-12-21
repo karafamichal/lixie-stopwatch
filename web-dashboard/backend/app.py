@@ -133,6 +133,7 @@ def _migrate(app):
         if 'device' in existing_tables:
             have = cols('device')
             for col, ddl in (('mac', 'VARCHAR(17)'), ('ip', 'VARCHAR(45)'), ('fw', 'VARCHAR(32)'),
+                             ('ssid', 'VARCHAR(64)'),
                              ('status', "VARCHAR(16) NOT NULL DEFAULT 'pending'"),
                              ('token_hash', 'VARCHAR(64)')):
                 if col not in have:
@@ -231,6 +232,10 @@ def _note_device(dev):
         dev.mac = h['X-Device-Mac'].strip()[:17]
     if h.get('X-Device-Fw'):
         dev.fw = h['X-Device-Fw'].strip()[:32]
+    if 'X-Device-Ssid' in h:
+        # Headers arrive latin-1 decoded; SSIDs are usually UTF-8 bytes.
+        raw = h['X-Device-Ssid'].encode('latin-1', 'replace')
+        dev.ssid = raw.decode('utf-8', 'replace').strip()[:64] or None
     dev.ip = (request.remote_addr or '')[:45] or None
     dev.last_seen = datetime.utcnow()
 

@@ -136,6 +136,7 @@ class Device(db.Model):
     mac = db.Column(db.String(17))
     ip = db.Column(db.String(45))
     fw = db.Column(db.String(32))
+    ssid = db.Column(db.String(64))   # Wi-Fi network the device is on
     # pending  = signed up with the device key, waiting to be accepted
     # approved = accepted; the device collects its token on the next enroll
     # active   = the device has used its token, so the key alone can't re-enroll it
@@ -153,6 +154,7 @@ class Device(db.Model):
             'mac': self.mac,
             'ip': self.ip,
             'fw': self.fw,
+            'ssid': self.ssid,
             'status': self.status,
         }
 

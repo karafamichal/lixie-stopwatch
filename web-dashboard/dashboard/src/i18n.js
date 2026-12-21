@@ -469,7 +469,8 @@ const DE_MORE = {
   'Revoke': 'Entziehen',
   'Revoke "{name}"? It disconnects at once and waits for approval again. Its time logs are kept.':
     '„{name}“ den Zugriff entziehen? Die Verbindung wird sofort getrennt und das Gerät wartet erneut auf Freigabe. Seine Zeiteinträge bleiben erhalten.',
-  'MAC / IP': 'MAC / IP',
+  'Network': 'Netzwerk',
+  'Wi-Fi': 'WLAN',
   'No accepted devices yet. Flash a device with the device key from Settings, then accept it here.':
     'Noch keine angenommenen Geräte. Flashe ein Gerät mit dem Geräteschlüssel aus den Einstellungen und nimm es dann hier an.',
   'No accepted devices yet.': 'Noch keine angenommenen Geräte.',

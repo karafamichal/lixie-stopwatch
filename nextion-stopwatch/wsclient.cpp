@@ -5,16 +5,30 @@
 #include "lang.h"
 #include "api.h"
 #include "wifimgr.h"
+#include "weather.h"
+#include "news.h"
 #include <WiFi.h>
+#include <mutex>
+#include <vector>
 #include <WiFiClientSecure.h>
 #include <WebSocketsClient.h>
 #include <HTTPUpdate.h>
 #include <ArduinoJson.h>
 
+// Threads: the network task (core 0) owns `ws` and does every slow network
+// call — WebSocket, sign-up, offline-queue retries, weather/news — so a Wi-Fi
+// drop or an unreachable server never freezes the screen or the LEDs. The
+// Arduino loop (core 1) builds the state JSON and applies incoming messages;
+// the two only meet in the mutex-guarded outbox / inbox below.
 static WebSocketsClient ws;
-static bool     sConnected     = false;
-static bool     sStarted       = false;   // begin() ran with a token
-static bool     sRevoked       = false;   // server rejected our token
+static volatile bool sConnected = false;   // written by the network task
+static volatile bool sStarted   = false;   // network task: ws begun with a token
+static volatile bool sRevoked   = false;   // server rejected our token
+static volatile bool sWeatherNow = true;   // fetch weather on the next idle pass
+static volatile bool sNewsNow    = true;
+static std::mutex          sMx;
+static String              sOutbox;        // latest state JSON, "" = nothing new
+static std::vector<String> sInbox;         // server messages for the loop task
 static uint32_t sLastPushMs    = 0;
 static const char* sLastStateName  = "";   // detect changes for immediate push
 static const char* sLastScreenName = "";   // finer-grained change detection
@@ -49,111 +63,8 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t length) {
             Serial.printf("[ws] error len=%u\n", (unsigned)length);
             break;
         case WStype_TEXT: {
-            // Server → device control. Settings message shape (all fields
-            // optional, any subset may be present):
-            //   { "type": "settings",
-            //     "color":              "#RRGGBB",   // clock/stopwatch digits
-            //     "colon_color":        "#RRGGBB",   // the two dots
-            //     "clock_style":        "d:...|c:..."// per-digit / cycle, "" = off
-            //     "demo":               bool,        // showcase animation
-            //     "brightness":         0..255,      // LED matrix brightness
-            //     "display_brightness": 0..100,      // Nextion backlight %
-            //     "sleep_timeout_sec":  0..65535,    // 0 disables auto-sleep
-            //     "sleep_on_idle":      bool,       // sleep from idle too
-            //     "language":           "en"|"de",   // Nextion UI language
-            //     "pomodoro_min":       0..120,      // focus block (0 = off)
-            //     "break_min":          1..60,
-            //     "reminder_min":       0..480,      // idle reminder (0 = off)
-            //     "night_start":        0..23,       // night mode window
-            //     "night_end":          0..23,
-            //     "night_brightness":   0..255 }
-            // Firmware update: { "type": "ota", "path": "/firmware/<token>.bin" }
-            JsonDocument doc;
-            DeserializationError err = deserializeJson(doc, payload, length);
-            if (err) {
-                Serial.printf("[ws] bad msg: %s\n", err.c_str());
-                break;
-            }
-            const char* msgType = doc["type"] | "";
-            if (strcmp(msgType, "auth") == 0) {
-                // Sent just before the server closes a socket whose token it
-                // no longer accepts (device revoked or deleted).
-                if (strcmp(doc["status"] | "", "revoked") == 0) sRevoked = true;
-            } else if (strcmp(msgType, "settings") == 0) {
-                if (doc["color"].is<const char*>()) {
-                    Settings::setClockColorHex(doc["color"].as<String>());
-                }
-                if (doc["colon_color"].is<const char*>()) {
-                    Settings::setColonColorHex(doc["colon_color"].as<String>());
-                }
-                if (doc["clock_style"].is<const char*>()) {
-                    Settings::setClockStyle(doc["clock_style"].as<String>());
-                }
-                if (doc["demo"].is<bool>()) {
-                    Settings::setDemo(doc["demo"].as<bool>());
-                }
-                if (doc["brightness"].is<int>()) {
-                    int b = doc["brightness"].as<int>();
-                    if (b < 0)   b = 0;
-                    if (b > 255) b = 255;
-                    Settings::setBrightness((uint8_t)b);
-                }
-                if (doc["display_brightness"].is<int>()) {
-                    int p = doc["display_brightness"].as<int>();
-                    if (p < 0)   p = 0;
-                    if (p > 100) p = 100;
-                    Settings::setDisplayBrightness((uint8_t)p);
-                }
-                if (doc["sleep_timeout_sec"].is<int>()) {
-                    int s = doc["sleep_timeout_sec"].as<int>();
-                    if (s < 0)     s = 0;
-                    if (s > 65535) s = 65535;
-                    Settings::setSleepTimeoutSec((uint16_t)s);
-                }
-                if (doc["sleep_on_idle"].is<bool>()) {
-                    Settings::setSleepOnIdle(doc["sleep_on_idle"].as<bool>());
-                }
-                if (doc["language"].is<const char*>()) {
-                    Language l = Lang::fromCode(doc["language"].as<const char*>());
-                    if (l != Settings::language()) {
-                        Settings::setLanguage(l);
-                        UI::redraw();   // repaint the current screen in the new language
-                    }
-                }
-                int v;
-                if (readInt(doc, "pomodoro_min",     0, 120, v)) Settings::setPomodoroMin((uint8_t)v);
-                if (readInt(doc, "break_min",        1, 60,  v)) Settings::setBreakMin((uint8_t)v);
-                if (readInt(doc, "reminder_min",     0, 480, v)) Settings::setReminderMin((uint16_t)v);
-                if (readInt(doc, "night_start",      0, 23,  v)) Settings::setNightStart((uint8_t)v);
-                if (readInt(doc, "night_end",        0, 23,  v)) Settings::setNightEnd((uint8_t)v);
-                if (readInt(doc, "night_brightness", 0, 255, v)) Settings::setNightBrightness((uint8_t)v);
-                Serial.printf("[ws] settings applied clock=%s colon=%s bright=%u disp=%u sleep=%u idle=%d lang=%s\n",
-                              Settings::clockColorHex().c_str(),
-                              Settings::colonColorHex().c_str(),
-                              Settings::brightness(),
-                              Settings::displayBrightness(),
-                              Settings::sleepTimeoutSec(),
-                              (int)Settings::sleepOnIdle(),
-                              Lang::code(Settings::language()));
-            } else if (strcmp(msgType, "ota") == 0) {
-                const char* path = doc["path"] | "";
-                if (path[0] == '/') {
-                    sOtaPath   = path;
-                    sOtaStatus = "waiting";
-                    Serial.printf("[ota] requested %s\n", path);
-                }
-            } else if (strcmp(msgType, "remote_touch") == 0) {
-                // Remote control — inject a synthetic touch as if the user
-                // had pressed/released the physical Nextion at (x,y).
-                int  x       = doc["x"]       | -1;
-                int  y       = doc["y"]       | -1;
-                bool pressed = doc["pressed"] | true;
-                if (x >= 0 && y >= 0) {
-                    UI::injectTouch(x, y, pressed);
-                    Serial.printf("[ws] remote touch x=%d y=%d %s\n",
-                                  x, y, pressed ? "down" : "up");
-                }
-            }
+            std::lock_guard<std::mutex> lock(sMx);
+            if (sInbox.size() < 16) sInbox.push_back(String((const char*)payload, length));
             break;
         }
         default:
@@ -161,6 +72,116 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t length) {
     }
 }
 
+// Runs on the loop task: settings and touches touch UI state.
+static void applyMessage(const String& payload) {
+    // Server → device control. Settings message shape (all fields
+    // optional, any subset may be present):
+    //   { "type": "settings",
+    //     "color":              "#RRGGBB",   // clock/stopwatch digits
+    //     "colon_color":        "#RRGGBB",   // the two dots
+    //     "clock_style":        "d:...|c:..."// per-digit / cycle, "" = off
+    //     "demo":               bool,        // showcase animation
+    //     "brightness":         0..255,      // LED matrix brightness
+    //     "display_brightness": 0..100,      // Nextion backlight %
+    //     "sleep_timeout_sec":  0..65535,    // 0 disables auto-sleep
+    //     "sleep_on_idle":      bool,       // sleep from idle too
+    //     "language":           "en"|"de",   // Nextion UI language
+    //     "pomodoro_min":       0..120,      // focus block (0 = off)
+    //     "break_min":          1..60,
+    //     "reminder_min":       0..480,      // idle reminder (0 = off)
+    //     "night_start":        0..23,       // night mode window
+    //     "night_end":          0..23,
+    //     "night_brightness":   0..255 }
+    // Firmware update: { "type": "ota", "path": "/firmware/<token>.bin" }
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, payload);
+    if (err) {
+        Serial.printf("[ws] bad msg: %s\n", err.c_str());
+        return;
+    }
+    const char* msgType = doc["type"] | "";
+    if (strcmp(msgType, "auth") == 0) {
+        // Sent just before the server closes a socket whose token it
+        // no longer accepts (device revoked or deleted).
+        if (strcmp(doc["status"] | "", "revoked") == 0) sRevoked = true;
+    } else if (strcmp(msgType, "settings") == 0) {
+        if (doc["color"].is<const char*>()) {
+            Settings::setClockColorHex(doc["color"].as<String>());
+        }
+        if (doc["colon_color"].is<const char*>()) {
+            Settings::setColonColorHex(doc["colon_color"].as<String>());
+        }
+        if (doc["clock_style"].is<const char*>()) {
+            Settings::setClockStyle(doc["clock_style"].as<String>());
+        }
+        if (doc["demo"].is<bool>()) {
+            Settings::setDemo(doc["demo"].as<bool>());
+        }
+        if (doc["brightness"].is<int>()) {
+            int b = doc["brightness"].as<int>();
+            if (b < 0)   b = 0;
+            if (b > 255) b = 255;
+            Settings::setBrightness((uint8_t)b);
+        }
+        if (doc["display_brightness"].is<int>()) {
+            int p = doc["display_brightness"].as<int>();
+            if (p < 0)   p = 0;
+            if (p > 100) p = 100;
+            Settings::setDisplayBrightness((uint8_t)p);
+        }
+        if (doc["sleep_timeout_sec"].is<int>()) {
+            int s = doc["sleep_timeout_sec"].as<int>();
+            if (s < 0)     s = 0;
+            if (s > 65535) s = 65535;
+            Settings::setSleepTimeoutSec((uint16_t)s);
+        }
+        if (doc["sleep_on_idle"].is<bool>()) {
+            Settings::setSleepOnIdle(doc["sleep_on_idle"].as<bool>());
+        }
+        if (doc["language"].is<const char*>()) {
+            Language l = Lang::fromCode(doc["language"].as<const char*>());
+            if (l != Settings::language()) {
+                Settings::setLanguage(l);
+                UI::redraw();   // repaint the current screen in the new language
+            }
+        }
+        int v;
+        if (readInt(doc, "pomodoro_min",     0, 120, v)) Settings::setPomodoroMin((uint8_t)v);
+        if (readInt(doc, "break_min",        1, 60,  v)) Settings::setBreakMin((uint8_t)v);
+        if (readInt(doc, "reminder_min",     0, 480, v)) Settings::setReminderMin((uint16_t)v);
+        if (readInt(doc, "night_start",      0, 23,  v)) Settings::setNightStart((uint8_t)v);
+        if (readInt(doc, "night_end",        0, 23,  v)) Settings::setNightEnd((uint8_t)v);
+        if (readInt(doc, "night_brightness", 0, 255, v)) Settings::setNightBrightness((uint8_t)v);
+        Serial.printf("[ws] settings applied clock=%s colon=%s bright=%u disp=%u sleep=%u idle=%d lang=%s\n",
+                      Settings::clockColorHex().c_str(),
+                      Settings::colonColorHex().c_str(),
+                      Settings::brightness(),
+                      Settings::displayBrightness(),
+                      Settings::sleepTimeoutSec(),
+                      (int)Settings::sleepOnIdle(),
+                      Lang::code(Settings::language()));
+    } else if (strcmp(msgType, "ota") == 0) {
+        const char* path = doc["path"] | "";
+        if (path[0] == '/') {
+            sOtaPath   = path;
+            sOtaStatus = "waiting";
+            Serial.printf("[ota] requested %s\n", path);
+        }
+    } else if (strcmp(msgType, "remote_touch") == 0) {
+        // Remote control — inject a synthetic touch as if the user
+        // had pressed/released the physical Nextion at (x,y).
+        int  x       = doc["x"]       | -1;
+        int  y       = doc["y"]       | -1;
+        bool pressed = doc["pressed"] | true;
+        if (x >= 0 && y >= 0) {
+            UI::injectTouch(x, y, pressed);
+            Serial.printf("[ws] remote touch x=%d y=%d %s\n",
+                          x, y, pressed ? "down" : "up");
+        }
+    }
+}
+
+// Loop task: snapshot the UI into the outbox; the network task sends it.
 static void pushState() {
     if (!sConnected) return;
 
@@ -206,19 +227,20 @@ static void pushState() {
 
     String body;
     serializeJson(doc, body);
-    ws.sendTXT(body);
+    {
+        std::lock_guard<std::mutex> lock(sMx);
+        sOutbox = body;   // only the newest state matters
+    }
     sLastStateName  = s.state;
     sLastScreenName = s.screen;
 }
 
-namespace WsClient {
-
-void begin() {
-    if (sStarted || !Api::hasToken()) return;   // not accepted yet
+static void startWs() {
     sStarted = true;
     sRevoked = false;
     ws.setExtraHeaders((String("X-Device-Id: ") + Api::hardwareId() +
-                        "\r\nX-Device-Token: " + Api::token()).c_str());
+                        "\r\nX-Device-Token: " + Api::token() +
+                        "\r\nX-Device-Ssid: " + Api::ssid()).c_str());
     if (SERVER_TLS) {
         ws.beginSslWithCA(WifiMgr::serverHost().c_str(), WifiMgr::serverPort(),
                           WS_PATH, SERVER_CA_PEM);
@@ -231,16 +253,95 @@ void begin() {
     ws.enableHeartbeat(15000, 3000, 2);
 }
 
+static void netTask(void*) {
+    uint32_t lastEnroll = 0, lastQueue = 0, lastWeather = 0, lastNews = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        // No link: don't touch the socket at all. The ESP reconnects Wi-Fi by
+        // itself; each WebSocket connect attempt would only wait for a timeout.
+        // (sConnected follows the library's own events: a short drop may not
+        // break the TCP connection at all.)
+        if (WiFi.status() != WL_CONNECTED) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
+        uint32_t now = millis();
+        UI::Screen scr = UI::current();
+        bool idle = (scr == UI::SCR_IDLE || scr == UI::SCR_SLEEP);
+
+        // Sign up until the dashboard accepts this device.
+        if (!Api::hasToken() && (lastEnroll == 0 || now - lastEnroll >= 10000UL)) {
+            lastEnroll = now | 1;
+            Api::enroll();
+        }
+        if (!sStarted && Api::hasToken()) startWs();
+
+        if (sStarted) {
+            ws.loop();
+            if (sRevoked) {
+                // Stop reconnecting with a dead token and sign up again.
+                ws.disconnect();
+                sStarted = false;
+                sConnected = false;
+                sRevoked = false;
+                Api::clearToken();
+                lastEnroll = 0;
+                continue;
+            }
+            String out;
+            {
+                std::lock_guard<std::mutex> lock(sMx);
+                out = sOutbox;
+                sOutbox = "";
+            }
+            if (out.length() && sConnected) ws.sendTXT(out);
+        }
+
+        // Sessions saved while the server was unreachable.
+        if (Api::hasToken() && now - lastQueue >= 60000UL) {
+            lastQueue = now;
+            Api::flushQueue();
+        }
+        // Idle-screen feeds, only while idle (that's where they are shown).
+        if (idle && (sWeatherNow || now - lastWeather > WEATHER_REFRESH_MS)) {
+            sWeatherNow = false;
+            lastWeather = now;
+            Weather::refresh();
+        }
+        if (idle && (sNewsNow || now - lastNews > NEWS_REFRESH_MS)) {
+            sNewsNow = false;
+            lastNews = now;
+            News::refresh();
+        }
+    }
+}
+
+namespace WsClient {
+
+void start() {
+    Api::hardwareId();   // fill the lazy caches before two tasks read them
+    Api::macAddress();
+    Api::queuedCount();
+    // Core 0, next to the Wi-Fi stack; TLS handshakes need a deep stack.
+    xTaskCreatePinnedToCore(netTask, "net", 12288, nullptr, 1, nullptr, 0);
+}
+
+void refreshWeather() { sWeatherNow = true; }
+
 void loop() {
-    if (!sStarted) return;
-    ws.loop();
-    if (sRevoked) {
-        // Stop reconnecting with a dead token; the main loop signs up again.
-        ws.disconnect();
-        sStarted = false;
-        sConnected = false;
-        Api::clearToken();
-        return;
+    std::vector<String> inbox;
+    {
+        std::lock_guard<std::mutex> lock(sMx);
+        inbox.swap(sInbox);
+    }
+    for (const String& m : inbox) applyMessage(m);
+
+    // Sign-up state changed on the network task → repaint the idle footer.
+    static Api::AuthState lastAuth = Api::AUTH_UNKNOWN;
+    Api::AuthState auth = Api::authState();
+    if (auth != lastAuth) {
+        lastAuth = auth;
+        UI::redraw();
     }
 
     if (WiFi.status() != WL_CONNECTED) return;

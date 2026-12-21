@@ -55,6 +55,9 @@ void flushQueue();
 // unchanged by reflashing or OTA. macAddress() is "AA:BB:CC:DD:EE:FF".
 const String& hardwareId();
 const String& macAddress();
+// Name of the Wi-Fi network the device is on, safe to put in a header
+// (control characters replaced). Shown on the dashboard's Devices page.
+String ssid();
 
 // Device authentication. A device signs up with DEVICE_KEY; once it is
 // accepted in the dashboard, enroll() receives the device's own token and
@@ -62,7 +65,7 @@ const String& macAddress();
 enum AuthState { AUTH_UNKNOWN, AUTH_OK, AUTH_PENDING, AUTH_REJECTED };
 AuthState authState();
 bool      hasToken();
-const String& token();
+String    token();
 void      clearToken();          // the server no longer knows our token
 // POST /devices/enroll. Blocking (up to 5 s); call only while idle.
 void      enroll();

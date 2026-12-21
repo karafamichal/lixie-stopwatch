@@ -13,7 +13,7 @@ namespace News {
 bool refresh();
 
 int count();
-const String& get(int idx);
+String get(int idx);   // a copy: refresh() runs on the network task
 
 // millis() at the moment the last successful refresh completed.
 uint32_t lastUpdateMs();

@@ -13,6 +13,7 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <mutex>
 
 namespace {
 
@@ -39,12 +40,18 @@ void saveQueue(JsonDocument& doc) {
     sQueued = doc.as<JsonArray>().size();
 }
 
+// Both the loop task and the network task use the token and the offline
+// queue; these locks keep each read-modify-write whole.
+std::mutex sTokenMx;
+std::mutex sQueueMx;
+
 // Device token, persisted in NVS namespace "auth" (survives OTA updates).
 String sToken;
 bool   sTokenLoaded = false;
 Api::AuthState sAuth = Api::AUTH_UNKNOWN;
 
 void saveToken(const String& t) {
+    std::lock_guard<std::mutex> lock(sTokenMx);
     Preferences p;
     p.begin("auth", false);
     if (t.length()) p.putString("token", t); else p.remove("token");
@@ -60,6 +67,7 @@ bool beginUrl(HTTPClient& http, const String& url) {
 
 void addAuthHeaders(HTTPClient& http) {
     http.addHeader("X-Device-Id", Api::hardwareId());
+    http.addHeader("X-Device-Ssid", Api::ssid());
     http.addHeader("X-Device-Token", Api::token());
 }
 
@@ -131,9 +139,18 @@ const String& macAddress() {
     return mac;
 }
 
+String ssid() {
+    String s = WiFi.SSID();
+    for (unsigned i = 0; i < s.length(); i++) {
+        if ((uint8_t)s[i] < 0x20 || s[i] == 0x7F) s.setCharAt(i, '?');
+    }
+    return s;
+}
+
 AuthState authState() { return hasToken() ? AUTH_OK : sAuth; }
 
-const String& token() {
+String token() {
+    std::lock_guard<std::mutex> lock(sTokenMx);
     if (!sTokenLoaded) {
         Preferences p;
         p.begin("auth", true);
@@ -161,6 +178,7 @@ void enroll() {
     http.addHeader("X-Device-Key", DEVICE_KEY);
     http.addHeader("X-Device-Mac", macAddress());
     http.addHeader("X-Device-Fw",  FW_VERSION);
+    http.addHeader("X-Device-Ssid", ssid());
     int code = http.POST("");
     if (code == 200) {
         JsonDocument doc;
@@ -266,6 +284,7 @@ int postTimelog(int clientId, int projectId, int appId,
 
 bool queueTimelog(int clientId, int projectId, int appId,
                   const String& start_ts, uint32_t duration_seconds) {
+    std::lock_guard<std::mutex> lock(sQueueMx);
     JsonDocument doc;
     loadQueue(doc);
     JsonArray arr = doc.as<JsonArray>();
@@ -282,6 +301,7 @@ bool queueTimelog(int clientId, int projectId, int appId,
 }
 
 int queuedCount() {
+    std::lock_guard<std::mutex> lock(sQueueMx);
     if (sQueued < 0) {
         JsonDocument doc;
         loadQueue(doc);
@@ -291,24 +311,34 @@ int queuedCount() {
 
 void flushQueue() {
     if (queuedCount() == 0 || WiFi.status() != WL_CONNECTED) return;
-    JsonDocument doc;
-    loadQueue(doc);
-    JsonArray arr = doc.as<JsonArray>();
-    bool changed = false;
-    while (arr.size() > 0) {
-        JsonObject o = arr[0];
-        int code = postTimelog(o["c"] | 0, o["p"] | 0, o["a"] | -1,
-                               o["s"].as<String>(), o["d"] | 0);
+    // One entry at a time, without holding the lock during the HTTP call, so
+    // a session saved meanwhile (queueTimelog appends) never waits on us.
+    // Only this function removes entries, so entry 0 stays the one we sent.
+    for (;;) {
+        int c, p, a; String s; uint32_t d;
+        {
+            std::lock_guard<std::mutex> lock(sQueueMx);
+            JsonDocument doc;
+            loadQueue(doc);
+            JsonArray arr = doc.as<JsonArray>();
+            if (arr.size() == 0) break;
+            JsonObject o = arr[0];
+            c = o["c"] | 0; p = o["p"] | 0; a = o["a"] | -1;
+            s = o["s"].as<String>(); d = o["d"] | 0;
+        }
+        int code = postTimelog(c, p, a, s, d);
         if (isRetryable(code)) break;          // still offline — try again later
         if (code >= 400) {
             // e.g. the project was deleted meanwhile — the server will never
             // take this entry, so drop it instead of blocking the queue.
             Serial.printf("[queue] server rejected entry (%d), dropping\n", code);
         }
-        arr.remove(0);
-        changed = true;
+        std::lock_guard<std::mutex> lock(sQueueMx);
+        JsonDocument doc;
+        loadQueue(doc);
+        doc.as<JsonArray>().remove(0);
+        saveQueue(doc);
     }
-    if (changed) saveQueue(doc);
     Serial.printf("[queue] flush done, %d pending\n", sQueued);
 }
 

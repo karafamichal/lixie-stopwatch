@@ -17,6 +17,7 @@
 #include "news.h"
 #include "settings.h"
 #include "lang.h"
+#include "wsclient.h"
 #include <WiFi.h>
 #include <time.h>
 #include <FastLED.h>
@@ -1019,8 +1020,7 @@ static void onTouchIdle(const NextionTouch& t) {
     // Hidden affordance: tapping the weather strip forces a refresh. No
     // visible hint — the strip just updates if anything changed.
     if (inRect(t, 20, 48, DISP_W - 40, 36)) {
-        Weather::refresh();
-        drawIdleWeather();
+        WsClient::refreshWeather();   // the strip redraws when new data lands
         return;
     }
     // Anywhere else → start the selection workflow.

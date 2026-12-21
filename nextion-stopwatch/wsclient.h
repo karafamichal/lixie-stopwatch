@@ -12,8 +12,13 @@
 // via the Arduino Library Manager.
 namespace WsClient {
 
-void begin();
+// Starts the network task (core 0): WebSocket, device sign-up, offline-queue
+// retries and weather/news, so none of them can block the screen or LEDs.
+void start();
+// Call from the Arduino loop: applies server messages, queues state pushes.
 void loop();
+// Ask the network task for fresh weather (idle-screen tap).
+void refreshWeather();
 bool isConnected();
 
 // Installs a firmware image the dashboard asked for (message type "ota"),

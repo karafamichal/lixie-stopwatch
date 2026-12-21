@@ -47,7 +47,7 @@
 // Dashboard server — factory defaults only. The captive setup page can
 // override host and port (saved in NVS); see WifiMgr::serverHost().
 // REST lives at https://<host>:<port>/api/v1, the WebSocket at WS_PATH.
-#define WS_HOST       "https://changeme"
+#define WS_HOST       "changeme"
 #define WS_PORT       5000
 #define WS_PATH       "/api/v1/ws"
 

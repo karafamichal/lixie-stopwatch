@@ -193,6 +193,12 @@ bool begin() {
     sHost            = prefs.getString("host", WS_HOST);
     sPort            = prefs.getUShort("port", WS_PORT);
     prefs.end();
+    // Host only: forgive a pasted "https://host/" (the scheme comes from SERVER_TLS).
+    sHost.trim();
+    int scheme = sHost.indexOf("://");
+    if (scheme >= 0) sHost.remove(0, scheme + 3);
+    int slash = sHost.indexOf('/');
+    if (slash >= 0) sHost.remove(slash);
     Serial.printf("[wifi] server %s:%u\n", sHost.c_str(), sPort);
 
     if (savedSsid.length() &&

@@ -72,7 +72,7 @@ command -v npm >/dev/null || node_pkgs=(nodejs npm)
 apt-get install -y \
     python3 python3-venv python3-pip \
     build-essential \
-    rsync openssl git \
+    rsync openssl git curl \
     "${node_pkgs[@]}"
 
 # ── 2. user / group ─────────────────────────────────────────────────────────
@@ -112,14 +112,25 @@ install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 \
 # ── 4b. HTTPS certificates ─────────────────────────────────────────────────
 # A private CA is made once and kept: the firmware pins it (SERVER_CA_PEM in
 # config.h, copy it from Settings → HTTPS in the dashboard). The server
-# certificate is re-issued by the CA on every run for the current IPs and
-# hostname, so an IP change needs only a re-run, never a reflash. Extra names
-# (DNS name, another IP): LIXIE_TLS_NAMES="lixie.example.com,10.0.0.5".
+# certificate is re-issued by the CA on every run for the current local IPs,
+# public IP and hostname, so an IP change needs only a re-run, never a
+# reflash. Extra names (DNS name, another IP):
+# LIXIE_TLS_NAMES="lixie.example.com,10.0.0.5".
 echo "==> Issuing the HTTPS certificate"
 TLS_DIR="$INSTALL_DIR/backend/instance/tls"
 install -d -m 0700 "$TLS_DIR"
 san="DNS:localhost,DNS:$(hostname),DNS:$(hostname).local,IP:127.0.0.1"
 for ip in $(hostname -I); do san="$san,IP:$ip"; done
+# Public IP too (devices or browsers reaching the server through NAT). One
+# HTTPS request to ipify; LIXIE_TLS_PUBLIC_IP=0 skips it.
+if [[ "${LIXIE_TLS_PUBLIC_IP:-1}" != 0 ]]; then
+    pub="$(curl -fsS -m 5 https://api.ipify.org 2>/dev/null || true)"
+    if [[ "$pub" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && ",$san," != *",IP:$pub,"* ]]; then
+        san="$san,IP:$pub"
+    elif [[ -z "$pub" ]]; then
+        echo "    (public IP lookup failed — add it with LIXIE_TLS_NAMES if needed)"
+    fi
+fi
 IFS=',' read -ra extra <<< "${LIXIE_TLS_NAMES:-}"
 for n in "${extra[@]}"; do
     n="$(echo "$n" | xargs)"

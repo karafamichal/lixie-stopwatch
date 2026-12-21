@@ -231,8 +231,10 @@ What the script does:
 4. Creates a Python virtualenv at `/opt/lixie-stopwatch/venv/` and runs
    `pip install -r backend/requirements.txt`.
 5. Creates a private certificate authority (once) and issues an HTTPS
-   certificate for the server's hostname and IPs (on every run), in
-   `backend/instance/tls/`. Add more names with
+   certificate for the server's hostname, local IPs and public IP (on every
+   run), in `backend/instance/tls/`. The public IP is looked up with one
+   request to api.ipify.org; `LIXIE_TLS_PUBLIC_IP=0` skips that. Add more
+   names with
    `sudo LIXIE_TLS_NAMES="lixie.example.com,10.0.0.5" bash install.sh`.
 6. Runs `npm ci && npm run build` in the dashboard, copies the build
    into `backend/static/` so Flask serves the SPA on port 5000.

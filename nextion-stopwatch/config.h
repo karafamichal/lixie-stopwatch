@@ -35,8 +35,8 @@
 // have been saved via the on-device web setup page yet. After the first
 // successful provisioning the saved (NVS) credentials take precedence.
 
-#define WIFI_SSID     "changeme"
-#define WIFI_PASSWORD "changeme"
+#define WIFI_SSID     ""
+#define WIFI_PASSWORD ""
 
 // Soft-AP that comes up when the ESP32 can't connect to any known network.
 // Connect a phone to it, then browse to http://192.168.4.1 to configure.
@@ -47,12 +47,12 @@
 // Dashboard server — factory defaults only. The captive setup page can
 // override host and port (saved in NVS); see WifiMgr::serverHost().
 // REST lives at http://<host>:<port>/api/v1, the WebSocket at WS_PATH.
-#define WS_HOST       "192.168.137.233"
+#define WS_HOST       "changeme"
 #define WS_PORT       5000
 #define WS_PATH       "/api/v1/ws"
 
 // Identifier this device sends in POST /timelogs (auto-registers a row in `device`).
-#define HARDWARE_ID   "esp32_lixie_001"
+#define HARDWARE_ID   "changeme"
 
 // Shown on the dashboard's Devices page. Bump it for every build you push
 // over the air so you can see which devices already run the new image.

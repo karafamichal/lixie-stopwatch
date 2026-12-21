@@ -65,11 +65,15 @@ fi
 echo "==> [1/6] Installing apt packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
+# Node: keep an existing install. NodeSource's nodejs ships its own npm and
+# conflicts with Debian's npm package, so only add both when npm is missing.
+node_pkgs=()
+command -v npm >/dev/null || node_pkgs=(nodejs npm)
 apt-get install -y \
     python3 python3-venv python3-pip \
     build-essential \
-    nodejs npm \
-    rsync openssl
+    rsync openssl git \
+    "${node_pkgs[@]}"
 
 # ── 2. user / group ─────────────────────────────────────────────────────────
 echo "==> [2/6] Ensuring service user '$SERVICE_USER' exists"
